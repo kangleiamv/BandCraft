@@ -200,6 +200,12 @@
   color: #fbcfe8;
 }
 .st-cb-btn.is-midi:hover:not(:disabled) { background: rgba(236, 72, 153, 0.28); color: #fff; }
+.st-cb-btn.is-tune {
+  background: rgba(14, 165, 233, 0.18);
+  border-color: rgba(56, 189, 248, 0.38);
+  color: #bae6fd;
+}
+.st-cb-btn.is-tune:hover:not(:disabled) { background: rgba(14, 165, 233, 0.32); color: #fff; }
 .st-cb-btn.danger { color: #ff9489; }
 .st-cb-btn.danger:hover:not(:disabled) {
   background: rgba(241, 44, 24, 0.18);

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AudioWaveform, Copy, Drum, KeyboardMusic, Mic2, Pencil, Plus, Scissors, SlidersHorizontal, Sparkles, Trash2, UploadCloud, Volume2, Wand2,
+  AudioLines, AudioWaveform, Copy, Drum, KeyboardMusic, Mic2, Pencil, Plus, Scissors, SlidersHorizontal, Sparkles, Trash2, UploadCloud, Volume2, Wand2,
 } from 'lucide-react';
 import { MAX_EFFECTS_PER_TRACK } from './effectsCatalog.js';
 import { getInstrument } from './instrumentsCatalog.js';
@@ -24,7 +24,7 @@ function audioFilesFrom(list) {
 
 const KIND_LABEL = { beat: 'Beat', vocal: 'Voice', file: 'Audio', remix: 'Remix', midi: 'MIDI' };
 
-const ClipView = React.memo(function ClipView({ clip, zoom, selected, onClipDown, onTrimDown, onOpenMidi }) {
+const ClipView = React.memo(function ClipView({ clip, zoom, selected, onClipDown, onTrimDown, onOpenMidi, onOpenVocalTune }) {
   const width = Math.max(14, clip.duration * zoom);
   const left = clip.start * zoom;
   const isMidi = clip.kind === 'midi';
@@ -59,14 +59,18 @@ const ClipView = React.memo(function ClipView({ clip, zoom, selected, onClipDown
       data-clip-kind={clip.kind || 'file'}
       style={{ left: `${left}px`, width: `${width}px` }}
       onPointerDown={(e) => onClipDown(e, clip)}
-      onDoubleClick={(e) => { if (isMidi) { e.stopPropagation(); e.preventDefault(); onOpenMidi?.(clip); } }}
+      onDoubleClick={(e) => {
+        if (e.target.closest?.('.st-trim')) return;
+        if (isMidi) { e.stopPropagation(); e.preventDefault(); onOpenMidi?.(clip); return; }
+        if (onOpenVocalTune) { e.stopPropagation(); e.preventDefault(); onOpenVocalTune(clip); }
+      }}
       role="button"
       tabIndex={-1}
       aria-label={isMidi
         ? `MIDI clip ${clip.name}, ${midiNotes.length} notes, starts at ${clip.start.toFixed(1)} seconds, ${clip.duration.toFixed(1)} seconds long. Double-click to open the MIDI Editor.`
-        : `${label} clip ${clip.name}, starts at ${clip.start.toFixed(1)} seconds, ${clip.duration.toFixed(1)} seconds long`}
+        : `${label} clip ${clip.name}, starts at ${clip.start.toFixed(1)} seconds, ${clip.duration.toFixed(1)} seconds long. Double-click to open Vocal Tune Studio.`}
       aria-pressed={selected}
-      title={isMidi ? 'Double-click to open the MIDI Editor' : undefined}
+      title={isMidi ? 'Double-click to open the MIDI Editor' : 'Double-click to open Vocal Tune Studio — tune pitch, timing & vibrato'}
     >
       <div className="st-clip-head">
         {width > 56 && <span className="st-clip-kind">{isMidi && <KeyboardMusic size={10} aria-hidden="true" />}{label}</span>}
@@ -116,7 +120,7 @@ const ClipView = React.memo(function ClipView({ clip, zoom, selected, onClipDown
 /* ------------------------------------------------------------------ */
 
 const Lane = React.memo(function Lane({
-  track, index, clips, zoom, selectedClipId, dropTarget, onClipDown, onTrimDown, onLaneDown, onLaneSeek, onOpenMidi,
+  track, index, clips, zoom, selectedClipId, dropTarget, onClipDown, onTrimDown, onLaneDown, onLaneSeek, onOpenMidi, onOpenVocalTune,
 }) {
   const isInst = track.type === 'instrument';
   return (
@@ -145,6 +149,7 @@ const Lane = React.memo(function Lane({
           onClipDown={onClipDown}
           onTrimDown={onTrimDown}
           onOpenMidi={onOpenMidi}
+          onOpenVocalTune={onOpenVocalTune}
         />
       ))}
     </div>
@@ -346,7 +351,7 @@ const TrackBar = React.memo(function TrackBar({
 /* ------------------------------------------------------------------ */
 
 const ClipBar = React.memo(function ClipBar({
-  clip, splitOk, onOpenMidi, onSplitClip, onDuplicateClip, onDeleteClip,
+  clip, splitOk, onOpenMidi, onOpenVocalTune, onSplitClip, onDuplicateClip, onDeleteClip,
 }) {
   const isMidi = clip.kind === 'midi';
   return (
@@ -355,6 +360,11 @@ const ClipBar = React.memo(function ClipBar({
       {isMidi && (
         <button type="button" className="st-cb-btn is-midi" onClick={() => onOpenMidi?.(clip)} title="Open this clip in the MIDI Editor">
           <KeyboardMusic size={14} /><span>MIDI Editor</span>
+        </button>
+      )}
+      {!isMidi && (
+        <button type="button" className="st-cb-btn is-tune" onClick={() => onOpenVocalTune?.(clip)} title="Open in Vocal Tune Studio — auto or manually tune pitch, timing, formants &amp; vibrato" aria-label="Open this clip in Vocal Tune Studio">
+          <AudioLines size={14} /><span>Tune</span>
         </button>
       )}
       <button
@@ -383,7 +393,7 @@ export default function Timeline({
   autoPitchOpen, onSeek, onSelectClip, onSelectTrack, onAddTrack, onDeleteTrack, onRenameTrack,
   onToggleMute, onToggleSolo, onTrackVolume, onCommitClip, onDropFiles,
   onOpenEffects, onOpenBeatMaker, onOpenImport, onOpenRecord, onOpenMidi, onOpenInstruments,
-  onOpenAutoPitch, onSplitClip, onDuplicateClip, onDeleteClip,
+  onOpenAutoPitch, onOpenVocalTune, onSplitClip, onDuplicateClip, onDeleteClip,
 }) {
   const scrollRef = useRef(null);
   const rulerRef = useRef(null);
@@ -765,6 +775,7 @@ export default function Timeline({
                 onLaneDown={laneDown}
                 onLaneSeek={laneSeek}
                 onOpenMidi={onOpenMidi}
+                onOpenVocalTune={onOpenVocalTune}
               />
             </div>
           ))}
@@ -831,6 +842,7 @@ export default function Timeline({
           clip={selectedClipLive}
           splitOk={splitOk}
           onOpenMidi={onOpenMidi}
+          onOpenVocalTune={onOpenVocalTune}
           onSplitClip={onSplitClip}
           onDuplicateClip={onDuplicateClip}
           onDeleteClip={onDeleteClip}

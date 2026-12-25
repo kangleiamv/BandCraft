@@ -31,6 +31,16 @@ import {
   MAX_NOTES_PER_CLIP, MAX_NOTE_DURATION, midiClipEndNotes, normalizeDoc, normalizeMidiNotes,
   serializeSave, serializeTrack,
 } from '../src/studio/model.js';
+import {
+  MAX_TUNE_NOTES, TUNE_DEFAULTS, VOCAL_TUNE_STATS, defaultVocalTune, makeTuneNote, midiNoteLabel,
+  normalizeTuneNote, normalizeTuneNotes, normalizeVocalTune, resetAllTuneNotes, resetTuneNote,
+  snapTuneTargets, stepTuneTarget, tuneNoteName, tuneScalePcs, vocalTuneActive,
+} from '../src/studio/vocalTuneCatalog.js';
+import { analyzeTuneAudio, estimatePitchMidiAt } from '../src/studio/vocalTuneAnalysis.js';
+import { processTunedChannels } from '../src/studio/vocalTuneDSP.js';
+import {
+  TUNE_WINDOW_LEAD, clearTunedCache, getTunedClipBuffer, tunedClipWindow,
+} from '../src/studio/vocalTune.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -824,6 +834,313 @@ try {
     eq((await leo.del(`/api/projects/${forkId}`)).status, 200, 'forked instrument project cleaned up');
     eq((await maya.del(`/api/projects/${synthProjectId}`)).status, 200, 'instrument project cleaned up');
     eq((await maya.del(`/api/tracks/${synthTrackId}`)).status, 200, 'instrument track cleaned up');
+  }
+
+  /* ---------------- Vocal Tune Studio ---------------- */
+  {
+    // Per-note catalog and normalization (Retune Time / Retune Amount / Volume / Formant corr. / Vibrato)
+    eq(VOCAL_TUNE_STATS, { keys: 12, scales: 14 }, 'Vocal Tune uses 12 keys and 14 scales');
+    eq(TUNE_DEFAULTS, { retuneTime: 30, retuneAmount: 100, volume: 0, formantCorr: 75, vibrato: false, vibratoRate: 5.5, vibratoDepth: 25 }, 'Vocal Tune per-note defaults');
+    const vtDefault = defaultVocalTune();
+    eq(vtDefault, { enabled: false, auto: true, key: 'C', scale: 'chromatic', analyzed: false, notes: [] }, 'default Vocal Tune document');
+    eq(normalizeVocalTune(null), vtDefault, 'missing Vocal Tune falls back to defaults');
+    eq(normalizeVocalTune('junk'), vtDefault, 'invalid Vocal Tune falls back to defaults');
+    eq([midiNoteLabel(60), midiNoteLabel(61), midiNoteLabel(69), midiNoteLabel(21)], ['C4', 'C#4', 'A4', 'A0'], 'Vocal Tune pitch labels');
+    ok('slice notes are named Slice', tuneNoteName(makeTuneNote({ kind: 'slice' })) === 'Slice' && tuneNoteName(makeTuneNote({ detectedMidi: 64.2 })) === 'E4');
+    const clampedNote = normalizeTuneNote({ id: ' x ', kind: 'note', start: 5.1234, duration: 100, detectedMidi: 200, targetMidi: 10, offset: 2, retuneTime: 999, retuneAmount: -5, volume: 50, formantCorr: 200, vibrato: 1, vibratoRate: 20, vibratoDepth: 500 });
+    eq(clampedNote, { id: 'x', kind: 'note', start: 5.123, duration: 60, detectedMidi: 100, targetMidi: 24, offset: 0.5, retuneTime: 200, retuneAmount: 0, volume: 12, formantCorr: 100, vibrato: true, vibratoRate: 9, vibratoDepth: 100 }, 'note controls clamp to Vocal Tune ranges');
+    const neutralSlice = normalizeTuneNote({ kind: 'slice', start: 0.5, duration: 0.2, detectedMidi: 64, targetMidi: 67, formantCorr: 80, vibrato: true, vibratoDepth: 40, vibratoRate: 6, volume: -3, offset: 0.25, retuneTime: 100, retuneAmount: 50, id: 's1' });
+    eq(neutralSlice, { id: 's1', kind: 'slice', start: 0.5, duration: 0.2, detectedMidi: 0, targetMidi: 0, offset: 0.25, retuneTime: 100, retuneAmount: 50, volume: -3, formantCorr: 0, vibrato: false, vibratoRate: 6, vibratoDepth: 0 }, 'timing slices keep only time and volume controls');
+    ok('normalizeTuneNote rejects non-object notes', normalizeTuneNote(null) === null && normalizeTuneNote('note') === null && normalizeTuneNote([]) === null);
+    const freshNote = makeTuneNote({ detectedMidi: 60.4, start: 1, duration: 0.5 });
+    ok('makeTuneNote fills defaults', freshNote.kind === 'note' && freshNote.detectedMidi === 60.4 && freshNote.targetMidi === 60 && freshNote.offset === 0 && freshNote.retuneTime === 30 && freshNote.retuneAmount === 100 && freshNote.volume === 0 && freshNote.formantCorr === 75 && freshNote.vibrato === false && freshNote.vibratoRate === 5.5 && freshNote.vibratoDepth === 25 && typeof freshNote.id === 'string' && freshNote.id.startsWith('vtn-'));
+    const freshSlice = makeTuneNote({ kind: 'slice', start: 0.2, duration: 0.1, volume: -2, retuneTime: 50, formantCorr: 90, vibrato: true });
+    ok('makeTuneNote slice keeps time and volume only', freshSlice.kind === 'slice' && freshSlice.detectedMidi === 0 && freshSlice.targetMidi === 0 && freshSlice.formantCorr === 0 && freshSlice.vibrato === false && freshSlice.vibratoDepth === 0 && freshSlice.volume === -2 && freshSlice.retuneTime === 50 && freshSlice.retuneAmount === 100 && freshSlice.vibratoRate === 5.5);
+
+    const capped = normalizeTuneNotes(Array.from({ length: 305 }, (_, i) => ({ id: `n${i}`, start: i * 0.01, duration: 0.05, detectedMidi: 60 })), 10);
+    eq(capped.length, MAX_TUNE_NOTES, 'notes capped at 300 per clip');
+    const cleaned = normalizeTuneNotes([
+      { id: 'b', start: 0.5, duration: 0.1, detectedMidi: 60 },
+      { id: 'a', start: 0.1, duration: 0.1, detectedMidi: 60 },
+      { id: 'a', start: 0.2, duration: 0.1, detectedMidi: 60 },
+      null, 5, 'x', [],
+      { id: 'long', start: 1.9, duration: 5, detectedMidi: 60 },
+      { id: 'gone', start: 2.5, duration: 0.1, detectedMidi: 60 },
+      { id: 'tiny', start: 1.995, duration: 0.1, detectedMidi: 60 },
+    ], 2);
+    ok('note list dedupes ids, sorts by start and drops invalid entries', cleaned.length === 4 && cleaned[0].id === 'a' && cleaned[1].id !== 'a' && cleaned[1].id.startsWith('vtn-') && cleaned[2].id === 'b' && cleaned[3].id === 'long' && cleaned.map((n) => n.start).join(',') === '0.1,0.2,0.5,1.9');
+    eq(cleaned[3].duration, 0.1, 'note durations clip to the end of the source audio');
+    eq(normalizeTuneNotes([{ start: 0.5, duration: 0.2, detectedMidi: 60 }], 0.51).length, 0, 'notes that fall outside the source audio are dropped');
+    const mixed = normalizeTuneNotes([{ id: 'n', start: 0.3, duration: 0.2, detectedMidi: 60 }, { id: 's', start: 0.1, duration: 0.1, kind: 'slice' }], 2);
+    eq(mixed.map((n) => `${n.kind}@${n.start}`), ['slice@0.1', 'note@0.3'], 'notes and timing slices share one source-time list');
+    const vtJunk = normalizeVocalTune({ enabled: 'yes', auto: 0, key: 'H', scale: 'nope', notes: [{ start: 0.1, duration: 0.2, detectedMidi: 60 }, { start: 3.5, duration: 0.5, detectedMidi: 60 }] }, 3);
+    ok('invalid Vocal Tune key and scale fall back and notes clip to source length', vtJunk.enabled === true && vtJunk.auto === false && vtJunk.key === 'C' && vtJunk.scale === 'chromatic' && vtJunk.analyzed === false && vtJunk.notes.length === 1 && vtJunk.notes[0].start === 0.1);
+
+    // Auto (key & scale) vs manual pitch editing, reset and activation
+    const cMajor = tuneScalePcs({ key: 'C', scale: 'major' });
+    eq(cMajor, [0, 2, 4, 5, 7, 9, 11], 'C major scale pitch classes');
+    eq(tuneScalePcs({ key: 'D', scale: 'major' }), [1, 2, 4, 6, 7, 9, 11], 'D major scale pitch classes');
+    const snapTune = normalizeVocalTune({
+      auto: true, key: 'C', scale: 'major',
+      notes: [
+        { id: 'a', kind: 'note', start: 0.1, duration: 0.2, detectedMidi: 61.1, targetMidi: 61 },
+        { id: 'b', kind: 'note', start: 0.2, duration: 0.2, detectedMidi: 65.8, targetMidi: 66 },
+        { id: 's', kind: 'slice', start: 0.3, duration: 0.1 },
+      ],
+    });
+    eq(snapTuneTargets(snapTune).notes.map((n) => `${n.id}:${n.targetMidi}`), ['a:62', 'b:65', 's:0'], 'snap to key and scale moves targets to the nearest scale note');
+    const stepNote = makeTuneNote({ id: 'st', start: 0, duration: 0.2, detectedMidi: 60, targetMidi: 60 });
+    eq(stepTuneTarget(stepNote, 1, true, cMajor).targetMidi, 62, 'auto pitch step moves to the next scale note (C to D)');
+    eq(stepTuneTarget(stepNote, -1, true, cMajor).targetMidi, 59, 'auto pitch step down moves to the previous scale note (C to B)');
+    eq(stepTuneTarget({ ...stepNote, targetMidi: 62 }, 1, true, cMajor).targetMidi, 64, 'auto pitch step skips non-scale semitones (D to E)');
+    eq(stepTuneTarget({ ...stepNote, targetMidi: 64 }, 1, false, cMajor).targetMidi, 65, 'manual pitch step moves a single semitone (E to F)');
+    eq(stepTuneTarget({ ...stepNote, targetMidi: 61 }, 1, false, cMajor).targetMidi, 62, 'manual pitch step is chromatic wherever the scale says otherwise');
+    eq(stepTuneTarget({ ...stepNote, targetMidi: 100 }, 1, false, cMajor).targetMidi, 100, 'pitch target clamps at the top');
+    eq(stepTuneTarget({ ...stepNote, targetMidi: 24 }, -1, false, cMajor).targetMidi, 24, 'pitch target clamps at the bottom');
+    eq(stepTuneTarget({ ...stepNote, kind: 'slice', targetMidi: 0 }, 1, false, cMajor).targetMidi, 0, 'slices ignore pitch steps');
+    const editedNote = makeTuneNote({ id: 'e', start: 0.5, duration: 0.4, detectedMidi: 61.1, targetMidi: 63, offset: 0.2, retuneTime: 120, retuneAmount: 50, volume: -6, formantCorr: 20, vibrato: true, vibratoRate: 7, vibratoDepth: 50 });
+    const resetAuto = resetTuneNote(editedNote, true, cMajor);
+    eq({ targetMidi: resetAuto.targetMidi, offset: resetAuto.offset, retuneTime: resetAuto.retuneTime, retuneAmount: resetAuto.retuneAmount, volume: resetAuto.volume, formantCorr: resetAuto.formantCorr, vibrato: resetAuto.vibrato, vibratoRate: resetAuto.vibratoRate, vibratoDepth: resetAuto.vibratoDepth }, { targetMidi: 62, offset: 0, retuneTime: 30, retuneAmount: 100, volume: 0, formantCorr: 75, vibrato: false, vibratoRate: 5.5, vibratoDepth: 25 }, 'reset note restores time, retune, formant, volume and vibrato');
+    eq(resetTuneNote(editedNote, false, cMajor).targetMidi, 61, 'reset note in manual mode returns to the nearest semitone of the detected pitch');
+    const editedSlice = makeTuneNote({ kind: 'slice', start: 0.5, duration: 0.2, offset: 0.3, volume: -5, retuneTime: 100 });
+    const resetSlice = resetTuneNote(editedSlice, true, cMajor);
+    ok('reset slice clears timing and volume only', resetSlice.offset === 0 && resetSlice.volume === 0 && resetSlice.retuneTime === 30 && resetSlice.formantCorr === 0 && resetSlice.targetMidi === 0 && resetSlice.vibrato === false);
+    const resetDoc = resetAllTuneNotes({
+      enabled: true, auto: true, key: 'C', scale: 'major', analyzed: true,
+      notes: [editedNote, { ...editedNote, id: 'e2', detectedMidi: 64.1, targetMidi: 67 }],
+    });
+    ok('reset all keeps key, scale and analysis', resetDoc.enabled === true && resetDoc.auto === true && resetDoc.key === 'C' && resetDoc.scale === 'major' && resetDoc.analyzed === true && resetDoc.notes.map((n) => n.targetMidi).join(',') === '62,64' && resetDoc.notes.every((n) => n.offset === 0 && n.retuneTime === 30 && n.vibrato === false));
+    ok('vocalTuneActive gates DSP on enabled + notes', vocalTuneActive(null) === false && vocalTuneActive({ enabled: false, notes: [editedNote] }) === false && vocalTuneActive({ enabled: true, notes: [] }) === false && vocalTuneActive({ enabled: true, notes: [editedNote] }) === true && vocalTuneActive({ enabled: true, notes: [editedSlice] }) === true);
+
+    // Analysis: pitched vocals become notes, unpitched material becomes timing slices
+    const SR = 22050;
+    const fakeBuf = (seconds, fn, sr = SR) => {
+      const length = Math.round(seconds * sr);
+      const data = new Float32Array(length);
+      for (let i = 0; i < length; i++) data[i] = fn(i / sr, sr);
+      return { sampleRate: sr, length, numberOfChannels: 1, duration: length / sr, getChannelData: () => data };
+    };
+    const envAt = (t, a, b, fade = 0.03) => {
+      if (t < a || t > b) return 0;
+      return Math.max(0, Math.min(1, (t - a) / fade, (b - t) / fade));
+    };
+    const toneAt = (freq, t, a, b) => envAt(t, a, b) * 0.5 * (Math.sin(2 * Math.PI * freq * t) + 0.35 * Math.sin(4 * Math.PI * freq * t) + 0.15 * Math.sin(6 * Math.PI * freq * t));
+    const vocalBuf = fakeBuf(2.4, (t) => toneAt(220, t, 0.25, 1.0) + toneAt(277.18, t, 1.25, 2.0));
+    const anChromatic = analyzeTuneAudio(vocalBuf, { auto: true, key: 'C', scale: 'chromatic' });
+    ok('analysis detects sung notes with timing and pitch', anChromatic.mode === 'notes' && anChromatic.notes.length === 2 && Math.abs(anChromatic.notes[0].start - 0.22) < 0.08 && Math.abs(anChromatic.notes[0].duration - 0.79) < 0.15 && Math.abs(anChromatic.notes[0].detectedMidi - 57) < 0.3 && Math.abs(anChromatic.notes[1].start - 1.22) < 0.08 && Math.abs(anChromatic.notes[1].detectedMidi - 61) < 0.3);
+    eq(anChromatic.notes.map((n) => n.targetMidi), [57, 61], 'chromatic analysis keeps detected pitch classes');
+    ok('analyzed notes carry default tuning controls', anChromatic.notes.every((n) => n.kind === 'note' && n.offset === 0 && n.retuneTime === 30 && n.retuneAmount === 100 && n.volume === 0 && n.formantCorr === 75 && n.vibrato === false && n.vibratoRate === 5.5 && n.vibratoDepth === 25));
+    eq(analyzeTuneAudio(vocalBuf, { auto: true, key: 'C', scale: 'major' }).notes.map((n) => n.targetMidi), [57, 62], 'analysis in auto mode snaps targets to key and scale');
+    eq(analyzeTuneAudio(vocalBuf, { auto: false, key: 'C', scale: 'major' }).notes.map((n) => n.targetMidi), [57, 61], 'analysis in manual mode keeps chromatic targets');
+    const anTrunc = analyzeTuneAudio(vocalBuf, { maxSeconds: 1.0 });
+    ok('analysis window is capped and flagged as truncated', anTrunc.mode === 'notes' && anTrunc.truncated === true && anTrunc.analyzedStart === 0 && anTrunc.analyzedEnd === 1 && anTrunc.notes.length === 1);
+
+    let seed = 1234567;
+    const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return (seed / 4294967296) * 2 - 1; };
+    const kicks = [0.2, 0.6, 1.0, 1.4, 1.8];
+    const drumBuf = fakeBuf(2.2, (t) => {
+      let s = 0;
+      for (const k of kicks) {
+        const dt = t - k;
+        if (dt >= 0 && dt < 0.16) {
+          const f = 55 + 110 * Math.exp(-dt * 30);
+          s += Math.sin(2 * Math.PI * f * dt) * Math.exp(-dt * 18) * 0.9 + rnd() * Math.exp(-dt * 60) * 0.35;
+        }
+      }
+      return s;
+    });
+    const anDrums = analyzeTuneAudio(drumBuf, {});
+    ok('unpitched material is detected as timing slices', anDrums.mode === 'slices' && anDrums.notes.length === 5 && anDrums.notes.every((n) => n.kind === 'slice' && n.targetMidi === 0 && n.detectedMidi === 0 && n.formantCorr === 0 && n.vibrato === false && n.vibratoDepth === 0 && n.volume === 0 && n.offset === 0));
+    ok('timing slices land on each drum hit', kicks.every((k, i) => Math.abs(anDrums.notes[i].start - k) < 0.06 && anDrums.notes[i].duration > 0.08 && anDrums.notes[i].duration < 0.4));
+    const silentBuf = fakeBuf(1.0, () => 0);
+    ok('silent audio analyzes as empty', analyzeTuneAudio(silentBuf, {}).mode === 'empty' && analyzeTuneAudio(silentBuf, {}).notes.length === 0);
+    ok('estimatePitchMidiAt reads the real source pitch at any position', Math.abs(estimatePitchMidiAt(vocalBuf, 0.5, 0.2) - 57) < 0.05 && Math.abs(estimatePitchMidiAt(vocalBuf, 1.5, 0.2) - 61) < 0.05 && estimatePitchMidiAt(vocalBuf, 1.08, 0.12) === null && estimatePitchMidiAt(silentBuf, 0.2, 0.2) === null && estimatePitchMidiAt(drumBuf, 0.2, 0.1) === null && estimatePitchMidiAt(null, 0, 0.2) === null);
+
+    // PSOLA engine: pitch correction, retune time/amount, volume, formant corr., vibrato, offsets and slices
+    const mono = fakeBuf(1.4, (t) => toneAt(220, t, 0.2, 1.2)).getChannelData();
+    const estFreq = (samples, sr, t0, dur) => {
+      const a = Math.floor(t0 * sr);
+      const n = Math.floor(dur * sr);
+      const corr = (lag) => { let s = 0; for (let i = 0; i < n; i++) s += samples[a + i] * samples[a + i + lag]; return s; };
+      const minLag = Math.floor(sr / 500);
+      const maxLag = Math.floor(sr / 70);
+      let best = -Infinity; let lag = minLag;
+      for (let l = minLag; l <= maxLag; l++) { const c = corr(l); if (c > best) { best = c; lag = l; } }
+      const y0 = corr(lag - 1); const y1 = best; const y2 = corr(lag + 1);
+      const den = y0 - 2 * y1 + y2;
+      if (den) lag += (0.5 * (y0 - y2)) / den;
+      return sr / lag;
+    };
+    const midiAt = (samples, sr, t0, dur) => 69 + 12 * Math.log2(estFreq(samples, sr, t0, dur) / 440);
+    const rmsAt = (samples, sr, t0, dur) => { const a = Math.floor(t0 * sr); const n = Math.floor(dur * sr); let s = 0; for (let i = 0; i < n; i++) s += samples[a + i] ** 2; return Math.sqrt(s / n); };
+    const meanAbsDiff = (a, b, sr, t0, dur) => { const s = Math.floor(t0 * sr); const n = Math.floor(dur * sr); let sum = 0; for (let i = 0; i < n; i++) sum += Math.abs(a[s + i] - b[s + i]); return sum / n; };
+    const baseNote = { id: 'a', kind: 'note', start: 0.2, duration: 1.0, detectedMidi: 57, targetMidi: 62, offset: 0, retuneTime: 20, retuneAmount: 100, volume: 0, formantCorr: 75, vibrato: false, vibratoRate: 5.5, vibratoDepth: 25 };
+    const runTune = (patch = {}, tunePatch = {}) => {
+      const tune = normalizeVocalTune({ enabled: true, auto: false, ...tunePatch, notes: [{ ...baseNote, ...patch }] });
+      return processTunedChannels([mono], SR, tune, 0, 1.4, 1.4)[0];
+    };
+    const oTuned = runTune({});
+    ok('tuned note is shifted from A3 (57) to D4 (62)', Math.abs(midiAt(oTuned, SR, 0.5, 0.15) - 62) < 0.1 && Math.abs(midiAt(mono, SR, 0.5, 0.15) - 57) < 0.05);
+    ok('audio outside the note region stays untouched', oTuned[Math.floor(0.1 * SR)] === mono[Math.floor(0.1 * SR)] && rmsAt(oTuned, SR, 0.04, 0.1) === rmsAt(mono, SR, 0.04, 0.1));
+    const oAmount0 = runTune({ retuneAmount: 0 });
+    const oAmount50 = runTune({ retuneAmount: 50 });
+    ok('retune amount scales how far the pitch is corrected', Math.abs(midiAt(oAmount0, SR, 0.5, 0.15) - 57) < 0.08 && Math.abs(midiAt(oAmount50, SR, 0.5, 0.15) - 59.5) < 0.1);
+    const rmsTuned = rmsAt(oTuned, SR, 0.5, 0.2);
+    ok('per-note volume applies gain in dB', Math.abs(rmsAt(runTune({ volume: 6 }), SR, 0.5, 0.2) / rmsTuned - 1.995) < 0.05 && Math.abs(rmsAt(runTune({ volume: -6 }), SR, 0.5, 0.2) / rmsTuned - 0.501) < 0.01);
+    const oForm0 = runTune({ formantCorr: 0 });
+    const oForm100 = runTune({ formantCorr: 100 });
+    ok('formant correction blends two shifted render paths', Math.abs(midiAt(oForm0, SR, 0.5, 0.15) - 62) < 0.1 && Math.abs(midiAt(oForm100, SR, 0.5, 0.15) - 62) < 0.1 && meanAbsDiff(oForm0, oForm100, SR, 0.3, 0.8) > 0.01 && meanAbsDiff(runTune({ formantCorr: 35 }), oForm100, SR, 0.3, 0.8) > 0.004);
+    const oGlide = runTune({ retuneTime: 200 });
+    const oFast = runTune({ retuneTime: 20 });
+    ok('retune time glides the pitch onto the target from the original pitch', midiAt(oGlide, SR, 0.24, 0.04) < 61 && midiAt(oGlide, SR, 0.24, 0.04) > 57.5 && midiAt(oFast, SR, 0.24, 0.04) > 61.5 && Math.abs(midiAt(oGlide, SR, 0.5, 0.15) - 62) < 0.1 && Math.abs(midiAt(oFast, SR, 0.5, 0.15) - 62) < 0.1);
+    const oVib = runTune({ vibrato: true, vibratoRate: 6, vibratoDepth: 80 });
+    const vibFrames = [];
+    for (let t = 0.35; t < 1.0; t += 0.03) vibFrames.push(midiAt(oVib, SR, t, 0.09));
+    const vibSpan = Math.max(...vibFrames) - Math.min(...vibFrames);
+    const vibMean = vibFrames.reduce((a, b) => a + b, 0) / vibFrames.length;
+    ok('vibrato controls modulate pitch depth and rate around the target', vibSpan > 0.55 && vibSpan < 1.7 && Math.abs(vibMean - 62) < 0.25 && meanAbsDiff(oVib, oTuned, SR, 0.3, 0.8) > 0.01);
+    const oLate = runTune({ offset: 0.2 });
+    ok('positive time offset delays the tuned note', rmsAt(oLate, SR, 0.24, 0.12) < 0.005 && rmsAt(oLate, SR, 1.06, 0.1) > 0.15);
+    const oEarly = runTune({ offset: -0.15 });
+    ok('negative time offset moves the tuned note earlier', rmsAt(oEarly, SR, 0.07, 0.09) > 0.15 && rmsAt(oEarly, SR, 0.5, 0.15) > 0.15);
+    const sliceTune = normalizeVocalTune({ enabled: true, notes: [{ kind: 'slice', start: 0.2, duration: 0.3, offset: 0.15, volume: 6 }] });
+    const oSlice = processTunedChannels([mono], SR, sliceTune, 0, 1.4, 1.4)[0];
+    const sGain = 10 ** (6 / 20);
+    const aS = Math.round(0.2 * SR); const oS = aS + Math.round(0.15 * SR);
+    let sliceMax = 0;
+    // Copy starts at 0.35s and overlays silent source (the original slice region is masked), so samples are an exact copy.
+    for (let i = 120; i < 3150; i++) sliceMax = Math.max(sliceMax, Math.abs(oSlice[oS + i] - mono[aS + i] * sGain));
+    ok('timing slices move raw audio and apply volume without altering pitch', rmsAt(oSlice, SR, 0.24, 0.09) < 0.005 && sliceMax < 1e-4 && rmsAt(oSlice, SR, 0.4, 0.15) > 0.5);
+    const offTune = normalizeVocalTune({ ...baseNote, enabled: false, notes: [baseNote] });
+    const passthrough = processTunedChannels([mono], SR, offTune, 0, 1.4, 1.4)[0];
+    let exact = passthrough.length === mono.length;
+    for (let i = 0; exact && i < mono.length; i++) if (passthrough[i] !== mono[i]) exact = false;
+    const emptyTune = processTunedChannels([mono], SR, normalizeVocalTune({ enabled: true, notes: [] }), 0, 1.4, 1.4)[0];
+    ok('disabled or empty tuning is an exact passthrough', exact && emptyTune[Math.floor(0.5 * SR)] === mono[Math.floor(0.5 * SR)]);
+    const winOut = processTunedChannels([mono], SR, normalizeVocalTune({ enabled: true, notes: [baseNote] }), 0.1, 0.9, 1.4)[0];
+    ok('window rendering keeps time alignment for playback and mixdown', winOut.length === Math.floor(0.9 * SR) - Math.floor(0.1 * SR) && Math.abs(midiAt(winOut, SR, 0.4, 0.15) - 62) < 0.1);
+    const monoB = Float32Array.from(mono, (v) => v * 0.5);
+    const stereo = processTunedChannels([mono, monoB], SR, normalizeVocalTune({ enabled: true, notes: [baseNote] }), 0, 1.4, 1.4);
+    const stereoRatio = rmsAt(stereo[1], SR, 0.5, 0.2) / rmsAt(stereo[0], SR, 0.5, 0.2);
+    ok('stereo channels are tuned independently with matching levels', stereo.length === 2 && Math.abs(midiAt(stereo[0], SR, 0.5, 0.15) - 62) < 0.1 && Math.abs(midiAt(stereo[1], SR, 0.5, 0.15) - 62) < 0.1 && Math.abs(stereoRatio - 0.5) < 0.01);
+
+    // Tuned buffer provider used by preview, timeline playback and mixdown
+    const srcBuffer = { sampleRate: SR, length: mono.length, numberOfChannels: 1, duration: mono.length / SR, getChannelData: () => mono };
+    const fakeAudioCtx = {
+      createBuffer: (nCh, len, sr) => {
+        const chans = Array.from({ length: nCh }, () => new Float32Array(len));
+        return { numberOfChannels: nCh, length: len, sampleRate: sr, duration: len / sr, getChannelData: (c) => chans[c], copyToChannel: (arr, c) => chans[c].set(arr) };
+      },
+    };
+    const vtClip = { id: 'c1', audioUrl: '/uploads/audio/take.wav', offset: 0.1, duration: 0.8, vocalTune: { enabled: true, auto: false, notes: [baseNote] } };
+    clearTunedCache();
+    const rendered = getTunedClipBuffer(fakeAudioCtx, vtClip, srcBuffer);
+    ok('getTunedClipBuffer renders a tuned window', rendered.tuned === true && rendered.windowStart === 0 && rendered.buffer.length === mono.length && Math.abs(midiAt(rendered.buffer.getChannelData(0), SR, 0.6, 0.15) - 62) < 0.1);
+    ok('tuned buffers are cached by tune content', getTunedClipBuffer(fakeAudioCtx, vtClip, srcBuffer).buffer === rendered.buffer);
+    const passRes = getTunedClipBuffer(fakeAudioCtx, { ...vtClip, vocalTune: { ...vtClip.vocalTune, enabled: false } }, srcBuffer);
+    const noTuneRes = getTunedClipBuffer(fakeAudioCtx, { ...vtClip, vocalTune: undefined }, srcBuffer);
+    ok('disabled or absent tuning passes the original buffer through', passRes.buffer === srcBuffer && passRes.windowStart === 0 && passRes.tuned === false && noTuneRes.buffer === srcBuffer && noTuneRes.tuned === false);
+    eq(TUNE_WINDOW_LEAD, 0.65, 'render window leads each side of the clip to cover time offsets');
+    const longSrc = { sampleRate: 8000, length: 80000, numberOfChannels: 1, duration: 10, getChannelData: () => new Float32Array(80000) };
+    eq(tunedClipWindow({ offset: 3, duration: 2 }, longSrc), { start: 2.35, end: 5.65, offset: 3, dur: 2 }, 'tuned clip window expands around the clip range');
+    const edgeWin = tunedClipWindow({ offset: 0, duration: 20 }, longSrc);
+    ok('tuned clip window clamps to source bounds', edgeWin.start === 0 && edgeWin.end === 10);
+    clearTunedCache();
+    const ow = console.warn; console.warn = () => {};
+    let fallbackRes;
+    try { fallbackRes = getTunedClipBuffer({}, vtClip, srcBuffer); } finally { console.warn = ow; }
+    ok('render failure falls back to the original buffer', fallbackRes.buffer === srcBuffer && fallbackRes.tuned === false && fallbackRes.windowStart === 0);
+    const rerendered = getTunedClipBuffer(fakeAudioCtx, vtClip, srcBuffer);
+    ok('clearing the cache re-renders the tuned window', rerendered.tuned === true && rerendered.buffer !== rendered.buffer);
+    clearTunedCache();
+
+    // Persistence: clip.vocalTune normalizes, saves, reloads and edits through the real API
+    const vtRawDoc = {
+      version: 1, bpm: 120,
+      tracks: [{ id: 'trk_vt', name: 'Vocal', type: 'audio', color: '#f12c18', volume: 0.9, effects: [] }],
+      clips: [
+        {
+          id: 'vtc_1', trackId: 'trk_vt', kind: 'vocal', name: 'Lead vocal', audioUrl: '/uploads/audio/vt-lead.wav', start: 0.5, offset: 0.1, duration: 2, sourceDuration: 3,
+          vocalTune: {
+            enabled: true, auto: true, key: 'C', scale: 'major', analyzed: true,
+            notes: [
+              { id: 'n1', kind: 'note', start: 0.3, duration: 0.8, detectedMidi: 60.6, targetMidi: 60, offset: 0.05, retuneTime: 45, retuneAmount: 80, volume: -2.5, formantCorr: 60, vibrato: true, vibratoRate: 6.2, vibratoDepth: 35 },
+              { id: 'n2', kind: 'note', start: 1.4, duration: 2.5, detectedMidi: 64.2, targetMidi: 65, offset: -0.02, retuneTime: 200, retuneAmount: 0, volume: 12, formantCorr: 0, vibrato: false, vibratoRate: 3, vibratoDepth: 0 },
+            ],
+          },
+        },
+        {
+          id: 'vtc_2', trackId: 'trk_vt', kind: 'vocal', name: 'Drum loop', audioUrl: '/uploads/audio/vt-drums.wav', start: 0, offset: 0, duration: 2.3, sourceDuration: 2.3,
+          vocalTune: {
+            enabled: true, auto: false, key: 'B', scale: 'minor', analyzed: true,
+            notes: [
+              { id: 's1', kind: 'slice', start: 0.2, duration: 0.18, offset: 0.1, volume: 4.5 },
+              { id: 's2', kind: 'slice', start: 0.6, duration: 0.2, offset: -0.3, volume: -12, targetMidi: 70, detectedMidi: 70, formantCorr: 99, vibrato: true },
+            ],
+          },
+        },
+        { id: 'vtc_3', trackId: 'trk_vt', kind: 'vocal', name: 'Untuned', audioUrl: '/uploads/audio/vt-raw.wav', start: 0, offset: 0, duration: 1, sourceDuration: 1 },
+        {
+          id: 'vtc_bad', trackId: 'trk_vt', kind: 'vocal', name: 'Junk tune', audioUrl: '/uploads/audio/vt-junk.wav', start: 0, offset: 0, duration: 1, sourceDuration: 1,
+          vocalTune: {
+            enabled: 'yes', auto: 0, key: 'H', scale: 'nope',
+            notes: [null, 'x', { id: 'j1', kind: 'note', start: 0.2, duration: 0.3, detectedMidi: 500, targetMidi: -5, offset: 9, retuneTime: 999, retuneAmount: -3, volume: 99, formantCorr: 999, vibrato: 1, vibratoRate: 99, vibratoDepth: 999 }, { id: 'j2', kind: 'slice', start: 0.6, duration: 0.1, volume: 3 }],
+          },
+        },
+      ],
+    };
+    const vtDoc = normalizeDoc(vtRawDoc);
+    const vc1 = vtDoc.clips.find((c) => c.id === 'vtc_1');
+    const vc2 = vtDoc.clips.find((c) => c.id === 'vtc_2');
+    const vc3 = vtDoc.clips.find((c) => c.id === 'vtc_3');
+    const vcBad = vtDoc.clips.find((c) => c.id === 'vtc_bad');
+    eq(vc3.vocalTune, vtDefault, 'audio clips without tuning get a default Vocal Tune document');
+    eq({ enabled: vc1.vocalTune.enabled, auto: vc1.vocalTune.auto, key: vc1.vocalTune.key, scale: vc1.vocalTune.scale, analyzed: vc1.vocalTune.analyzed }, { enabled: true, auto: true, key: 'C', scale: 'major', analyzed: true }, 'clip Vocal Tune settings normalize');
+    eq(vc1.vocalTune.notes[0], { id: 'n1', kind: 'note', start: 0.3, duration: 0.8, detectedMidi: 60.6, targetMidi: 60, offset: 0.05, retuneTime: 45, retuneAmount: 80, volume: -2.5, formantCorr: 60, vibrato: true, vibratoRate: 6.2, vibratoDepth: 35 }, 'per-note controls round-trip in clip data');
+    ok('note durations clip to the source length in clips', vc1.vocalTune.notes[1].duration === 1.6 && vc1.vocalTune.notes[1].retuneAmount === 0 && vc1.vocalTune.notes[1].volume === 12);
+    eq(vc2.vocalTune.notes.map((n) => [n.id, n.kind, n.start, n.offset, n.volume, n.targetMidi, n.formantCorr, n.vibrato, n.retuneTime, n.vibratoRate]), [['s1', 'slice', 0.2, 0.1, 4.5, 0, 0, false, 30, 5.5], ['s2', 'slice', 0.6, -0.3, -12, 0, 0, false, 30, 5.5]], 'timing slice clips normalize and keep time and volume');
+    ok('invalid saved tuning values are clamped', vcBad.vocalTune.enabled === true && vcBad.vocalTune.auto === false && vcBad.vocalTune.key === 'C' && vcBad.vocalTune.scale === 'chromatic' && vcBad.vocalTune.analyzed === false && vcBad.vocalTune.notes.length === 2);
+    eq([vcBad.vocalTune.notes[0].detectedMidi, vcBad.vocalTune.notes[0].targetMidi, vcBad.vocalTune.notes[0].offset, vcBad.vocalTune.notes[0].retuneTime, vcBad.vocalTune.notes[0].retuneAmount, vcBad.vocalTune.notes[0].volume, vcBad.vocalTune.notes[0].formantCorr, vcBad.vocalTune.notes[0].vibrato, vcBad.vocalTune.notes[0].vibratoRate, vcBad.vocalTune.notes[0].vibratoDepth], [100, 24, 0.5, 200, 0, 12, 100, true, 9, 100], 'clamped note values persist');
+    ok('slice entries inside junk tuning stay neutral', vcBad.vocalTune.notes[1].kind === 'slice' && vcBad.vocalTune.notes[1].targetMidi === 0 && vcBad.vocalTune.notes[1].formantCorr === 0 && vcBad.vocalTune.notes[1].vibrato === false && vcBad.vocalTune.notes[1].vibratoDepth === 0 && vcBad.vocalTune.notes[1].volume === 3);
+    eq(normalizeDoc(JSON.parse(JSON.stringify(vtDoc))), vtDoc, 'Vocal Tune normalization is idempotent across JSON');
+
+    const vtSave = JSON.parse(serializeSave({ ...vtDoc, title: 'Vocal Tune Session' }));
+    let r = await maya.post('/api/projects', { title: 'Vocal Tune Session', data: vtSave.data });
+    eq(r.status, 201, 'Vocal Tune project created');
+    const vtProjectId = r.data.project.id;
+    r = await maya.get(`/api/projects/${vtProjectId}`);
+    eq(r.status, 200, 'Vocal Tune project readable');
+    eq(normalizeDoc(r.data.project.data), vtDoc, 'clip Vocal Tune notes round-trip through the API');
+    const savedLead = r.data.project.data.clips.find((c) => c.id === 'vtc_1');
+    ok('saved payload carries every per-note control', savedLead.vocalTune.key === 'C' && savedLead.vocalTune.scale === 'major' && savedLead.vocalTune.notes[0].retuneTime === 45 && savedLead.vocalTune.notes[0].retuneAmount === 80 && savedLead.vocalTune.notes[0].volume === -2.5 && savedLead.vocalTune.notes[0].formantCorr === 60 && savedLead.vocalTune.notes[0].vibrato === true && savedLead.vocalTune.notes[0].vibratoRate === 6.2 && savedLead.vocalTune.notes[0].vibratoDepth === 35);
+
+    const editedVt = JSON.parse(JSON.stringify(r.data.project.data));
+    const eLead = editedVt.clips.find((c) => c.id === 'vtc_1');
+    eLead.vocalTune.auto = false;
+    eLead.vocalTune.key = 'D';
+    eLead.vocalTune.scale = 'minor';
+    eLead.vocalTune.notes[0] = { ...eLead.vocalTune.notes[0], targetMidi: 62, offset: -0.1, retuneTime: 120, retuneAmount: 65, volume: 3, formantCorr: 40, vibrato: false };
+    eLead.vocalTune.notes.push({ id: 'n3', kind: 'note', start: 2.1, duration: 0.5, detectedMidi: 66.1, targetMidi: 67, offset: 0.02, retuneTime: 10, retuneAmount: 100, volume: 0, formantCorr: 90, vibrato: true, vibratoRate: 5, vibratoDepth: 15 });
+    editedVt.clips.find((c) => c.id === 'vtc_2').vocalTune.enabled = false;
+    r = await maya.patch(`/api/projects/${vtProjectId}`, { title: 'Vocal Tune Session v2', data: editedVt });
+    eq(r.status, 200, 'edited Vocal Tune project saved');
+    r = await maya.get(`/api/projects/${vtProjectId}`);
+    const editedVtLoaded = normalizeDoc(r.data.project.data);
+    const eLoadedLead = editedVtLoaded.clips.find((c) => c.id === 'vtc_1');
+    ok('edited tuning, controls and new notes persist', eLoadedLead.vocalTune.auto === false && eLoadedLead.vocalTune.key === 'D' && eLoadedLead.vocalTune.scale === 'minor' && eLoadedLead.vocalTune.notes.length === 3 && eLoadedLead.vocalTune.notes[0].targetMidi === 62 && eLoadedLead.vocalTune.notes[0].offset === -0.1 && eLoadedLead.vocalTune.notes[0].retuneTime === 120 && eLoadedLead.vocalTune.notes[0].retuneAmount === 65 && eLoadedLead.vocalTune.notes[0].volume === 3 && eLoadedLead.vocalTune.notes[0].formantCorr === 40 && eLoadedLead.vocalTune.notes[0].vibrato === false && eLoadedLead.vocalTune.notes[2].targetMidi === 67 && eLoadedLead.vocalTune.notes[2].vibrato === true && eLoadedLead.vocalTune.notes[2].vibratoRate === 5 && eLoadedLead.vocalTune.notes[2].vibratoDepth === 15);
+    eq(editedVtLoaded.clips.find((c) => c.id === 'vtc_2').vocalTune.enabled, false, 'tuning power off persists per clip');
+
+    const floodVt = JSON.parse(JSON.stringify(r.data.project.data));
+    floodVt.clips.find((c) => c.id === 'vtc_2').vocalTune = {
+      enabled: true, auto: true, key: 'E', scale: 'blues', analyzed: true,
+      notes: Array.from({ length: 350 }, (_, i) => ({ id: `fl${i}`, kind: 'slice', start: i * 0.005, duration: 0.02 })),
+    };
+    r = await maya.patch(`/api/projects/${vtProjectId}`, { data: floodVt });
+    eq(r.status, 200, 'large Vocal Tune note list saved');
+    r = await maya.get(`/api/projects/${vtProjectId}`);
+    const floodLoaded = normalizeDoc(r.data.project.data).clips.find((c) => c.id === 'vtc_2');
+    ok('server normalizes oversized note lists to 300 notes', floodLoaded.vocalTune.notes.length === 300 && floodLoaded.vocalTune.key === 'E' && floodLoaded.vocalTune.scale === 'blues' && floodLoaded.vocalTune.notes[299].start === 1.495);
+    eq((await maya.del(`/api/projects/${vtProjectId}`)).status, 200, 'Vocal Tune project cleaned up');
   }
 
   console.log(`\n✅ API tests passed: ${passed} assertions`);

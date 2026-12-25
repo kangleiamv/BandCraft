@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
-  AlertCircle, ArrowLeft, AudioWaveform, Circle, Cloud, CloudOff, CloudUpload, Download, Drum, Grid3x3,
+  AlertCircle, ArrowLeft, AudioLines, AudioWaveform, Circle, Cloud, CloudOff, CloudUpload, Download, Drum, Grid3x3,
   KeyboardMusic, Loader2, Mic2, Pause, Play, Plus, Redo2, Save, SkipBack, SlidersHorizontal, Square, Undo2,
   Upload, Wand2, ZoomIn, ZoomOut,
 } from 'lucide-react';
@@ -19,6 +19,7 @@ import MidiEditorModal from '../studio/MidiEditorModal.jsx';
 import PublishModal from '../studio/PublishModal.jsx';
 import RecordModal from '../studio/RecordModal.jsx';
 import Timeline from '../studio/Timeline.jsx';
+import VocalTuneStudio from '../studio/VocalTuneStudio.jsx';
 import { normalizeAutoPitch } from '../studio/autopitchCatalog.js';
 import { DEFAULT_INSTRUMENT_ID } from '../studio/instrumentsCatalog.js';
 import { MAX_EFFECTS_PER_TRACK } from '../studio/effectsModel.js';
@@ -113,9 +114,9 @@ function StudioHeader({ doc, user, saveState, lastSavedAt, canUndo, canRedo, imp
 
 function StudioToolbar({
   doc, playing, playhead, contentEnd, bpmDraft, zoom, zoomIndex, zoomMin, zoomMax, recordLabel, effectsOpen,
-  instrumentsOpen, autoPitchOpen, midiEditorOpen, midiRecording, recordIsMidi, canEditMidi,
+  instrumentsOpen, autoPitchOpen, vocalTuneOpen, midiEditorOpen, midiRecording, recordIsMidi, canEditMidi,
   onTogglePlay, onRewind, onStop, onRecord, onAddTrack, onOpenEffects, onOpenBeat, onOpenImport,
-  onOpenInstruments, onOpenAutoPitch, onOpenMidiEditor, onBpmDraft, onBpmCommit, onBpmNudge, onZoomIn, onZoomOut,
+  onOpenInstruments, onOpenAutoPitch, onOpenVocalTune, onOpenMidiEditor, onBpmDraft, onBpmCommit, onBpmNudge, onZoomIn, onZoomOut,
 }) {
   const beatDur = 60 / (doc.bpm || 92);
   const bar = Math.floor(playhead / (beatDur * 4)) + 1;
@@ -168,6 +169,13 @@ function StudioToolbar({
           aria-pressed={autoPitchOpen}
           title="AutoPitch — vocal pitch correction, harmonies and presets"
         ><Wand2 size={15} /><span>AutoPitch</span></button>
+        <button
+          type="button"
+          className={`st-tool st-tool-vt ${vocalTuneOpen ? 'is-on' : ''}`}
+          onClick={onOpenVocalTune}
+          aria-pressed={vocalTuneOpen}
+          title="Vocal Tune Studio — auto or manually tune your vocals: pitch & timing per note, Retune Time, Retune Amount, Volume, Formant corr. & vibrato"
+        ><AudioLines size={15} /><span>Vocal Tune</span></button>
       </div>
 
       <button
@@ -231,6 +239,7 @@ export default function StudioPage() {
   const [instrumentsOpen, setInstrumentsOpen] = useState(false);
   const [autoPitchOpen, setAutoPitchOpen] = useState(false);
   const [midiEditorClipId, setMidiEditorClipId] = useState(null);
+  const [vocalTuneClipId, setVocalTuneClipId] = useState(null);
   const [apRecordTrackId, setApRecordTrackId] = useState(null);
   const [addTrackOpen, setAddTrackOpen] = useState(false);
 
@@ -261,6 +270,7 @@ export default function StudioPage() {
     midiRecording, startMidiRecord, finishMidiRecord, midiRecordNoteOn, midiRecordNoteOff,
     addInstrumentTrack, setTrackInstrument, setInstrumentControls, resetInstrumentControls,
     setTrackAutoPitch, detectAutoPitchKey, updateMidiNotes,
+    updateClipVocalTune, analyzeClipVocalTune,
   } = s;
 
   const midiEditorClip = midiEditorClipId
@@ -270,7 +280,14 @@ export default function StudioPage() {
     ? (doc?.tracks || []).find((t) => t.id === midiEditorClip.trackId) || null
     : null;
   const midiEditorOpen = Boolean(midiEditorClip && midiEditorTrack);
-  const modalOpen = beatOpen || recordOpen || publishOpen || midiEditorOpen || addTrackOpen;
+  const vocalTuneClip = vocalTuneClipId
+    ? (doc?.clips || []).find((c) => c.id === vocalTuneClipId && c.kind !== 'midi') || null
+    : null;
+  const vocalTuneTrack = vocalTuneClip
+    ? (doc?.tracks || []).find((t) => t.id === vocalTuneClip.trackId && t.type !== 'instrument') || null
+    : null;
+  const vocalTuneOpen = Boolean(vocalTuneClip && vocalTuneTrack && vocalTuneClip.audioUrl);
+  const modalOpen = beatOpen || recordOpen || publishOpen || midiEditorOpen || addTrackOpen || vocalTuneOpen;
   const modalOpenRef = useRef(false);
   modalOpenRef.current = modalOpen;
   const selectedClipRef = useRef(null);
@@ -285,6 +302,8 @@ export default function StudioPage() {
   autoPitchOpenRef.current = autoPitchOpen;
   const midiEditorClipIdRef = useRef(null);
   midiEditorClipIdRef.current = midiEditorOpen ? midiEditorClipId : null;
+  const vocalTuneClipIdRef = useRef(null);
+  vocalTuneClipIdRef.current = vocalTuneOpen ? vocalTuneClipId : null;
   const selectedTrackIdRef = useRef(null);
   selectedTrackIdRef.current = selectedTrackId;
 
@@ -295,6 +314,14 @@ export default function StudioPage() {
       setMidiEditorClipId(null);
     }
   }, [doc, midiEditorClipId]);
+
+  // Same for Vocal Tune Studio: close if its audio clip is removed (undo, delete, reload).
+  useEffect(() => {
+    if (!vocalTuneClipId) return;
+    if (doc && !(doc.clips || []).some((c) => c.id === vocalTuneClipId && c.kind !== 'midi')) {
+      setVocalTuneClipId(null);
+    }
+  }, [doc, vocalTuneClipId]);
 
   const openMicRecord = useCallback(() => {
     setApRecordTrackId(null);
@@ -333,6 +360,7 @@ export default function StudioPage() {
     if (selectedTrackIdRef.current !== trackId) handleSelectTrack(trackId);
     setInstrumentsOpen(false);
     setAutoPitchOpen(false);
+    setVocalTuneClipId(null);
     setEffectsOpen(true);
   }, [handleSelectTrack]);
 
@@ -348,6 +376,7 @@ export default function StudioPage() {
     if (instrumentsOpenRef.current) { setInstrumentsOpen(false); return; }
     setEffectsOpen(false);
     setAutoPitchOpen(false);
+    setVocalTuneClipId(null);
     setInstrumentsOpen(true);
   }, []);
 
@@ -355,6 +384,7 @@ export default function StudioPage() {
     setEffectsOpen(false);
     setInstrumentsOpen(false);
     setAutoPitchOpen(false);
+    setVocalTuneClipId(null);
     setAddTrackOpen(true);
   }, []);
 
@@ -362,6 +392,7 @@ export default function StudioPage() {
     if (autoPitchOpenRef.current) { setAutoPitchOpen(false); return; }
     setEffectsOpen(false);
     setInstrumentsOpen(false);
+    setVocalTuneClipId(null);
     const cur = docRef.current;
     const sel = cur?.tracks.find((t) => t.id === selectedTrackIdRef.current);
     if (sel && sel.type === 'instrument') {
@@ -388,11 +419,46 @@ export default function StudioPage() {
     if (!cur.tracks.some((t) => t.id === clip.trackId && t.type === 'instrument')) return false;
     if (selectedTrackIdRef.current !== clip.trackId) handleSelectTrack(clip.trackId);
     handleSelectClip(clip.id, clip.trackId);
+    setVocalTuneClipId(null);
     setMidiEditorClipId(clip.id);
     return true;
   }, [handleSelectClip, handleSelectTrack, toast]);
 
   const closeMidiEditor = useCallback(() => setMidiEditorClipId(null), []);
+
+  const openVocalTune = useCallback((clipOrId) => {
+    const cur = docRef.current;
+    if (!cur) return false;
+    const id = typeof clipOrId === 'string' ? clipOrId : clipOrId?.id;
+    let clip = id ? cur.clips.find((c) => c.id === id && c.kind !== 'midi') : null;
+    if (!clip) {
+      clip = cur.clips.find((c) => c.id === selectedClipRef.current?.id && c.kind !== 'midi')
+        || cur.clips.find((c) => c.kind !== 'midi' && c.trackId === selectedTrackIdRef.current)
+        || cur.clips.find((c) => c.kind !== 'midi');
+    }
+    if (!clip) {
+      toast('No audio yet — record or import a vocal take or any audio, then tune pitch and timing in Vocal Tune Studio.', 'info');
+      return false;
+    }
+    const track = cur.tracks.find((t) => t.id === clip.trackId && t.type !== 'instrument');
+    if (!track || !clip.audioUrl) return false;
+    pause();
+    if (selectedTrackIdRef.current !== clip.trackId) handleSelectTrack(clip.trackId);
+    handleSelectClip(clip.id, clip.trackId);
+    setEffectsOpen(false);
+    setInstrumentsOpen(false);
+    setAutoPitchOpen(false);
+    setAddTrackOpen(false);
+    setVocalTuneClipId(clip.id);
+    return true;
+  }, [handleSelectClip, handleSelectTrack, pause, toast]);
+
+  const closeVocalTune = useCallback(() => setVocalTuneClipId(null), []);
+
+  const toggleVocalTune = useCallback(() => {
+    if (vocalTuneClipIdRef.current) { setVocalTuneClipId(null); return; }
+    openVocalTune(null);
+  }, [openVocalTune]);
 
   const openMidiEditorFromToolbar = useCallback(() => {
     if (midiEditorClipIdRef.current) { setMidiEditorClipId(null); return; }
@@ -533,7 +599,7 @@ export default function StudioPage() {
     ? { ...normalizeAutoPitch(apRecordTrack.autopitch), enabled: true }
     : null;
   const recordTargetLabel = apRecordTrack ? apRecordTrack.name : recordLabel;
-  const otherModalOpen = beatOpen || recordOpen || publishOpen || midiEditorOpen || addTrackOpen;
+  const otherModalOpen = beatOpen || recordOpen || publishOpen || midiEditorOpen || addTrackOpen || vocalTuneOpen;
 
   return (
     <div className="studio-page">
@@ -571,6 +637,7 @@ export default function StudioPage() {
         effectsOpen={effectsOpen}
         instrumentsOpen={instrumentsOpen}
         autoPitchOpen={autoPitchOpen}
+        vocalTuneOpen={vocalTuneOpen}
         midiEditorOpen={midiEditorOpen}
         midiRecording={midiRecording}
         recordIsMidi={selectedIsInstTrack}
@@ -585,6 +652,7 @@ export default function StudioPage() {
         onOpenImport={pickImport}
         onOpenInstruments={toggleInstruments}
         onOpenAutoPitch={toggleAutoPitch}
+        onOpenVocalTune={toggleVocalTune}
         onOpenMidiEditor={openMidiEditorFromToolbar}
         onBpmDraft={setBpmDraft}
         onBpmCommit={commitBpm}
@@ -623,6 +691,7 @@ export default function StudioPage() {
             onOpenMidi={openMidiEditor}
             onOpenInstruments={toggleInstruments}
             onOpenAutoPitch={toggleAutoPitch}
+            onOpenVocalTune={openVocalTune}
             onSplitClip={splitClip}
             onDuplicateClip={duplicateClip}
             onDeleteClip={deleteClip}
@@ -722,6 +791,20 @@ export default function StudioPage() {
         onRedo={redo}
         canUndo={canUndo}
         canRedo={canRedo}
+      />
+      <VocalTuneStudio
+        open={vocalTuneOpen}
+        clip={vocalTuneClip}
+        track={vocalTuneTrack}
+        bpm={doc.bpm}
+        onClose={closeVocalTune}
+        onUpdateTune={updateClipVocalTune}
+        onAnalyze={analyzeClipVocalTune}
+        onUndo={undo}
+        onRedo={redo}
+        canUndo={canUndo}
+        canRedo={canRedo}
+        onError={(msg) => toast(msg, 'info')}
       />
       <PublishModal
         open={publishOpen}

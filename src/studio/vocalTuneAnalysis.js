@@ -340,3 +340,34 @@ export function analyzeTuneAudio(buffer, opts = {}) {
   }
   return { mode: 'empty', notes: [], voicedSec: 0, activeSec: 0, truncated, analyzedStart: start, analyzedEnd };
 }
+
+/**
+ * Estimate the pitch (MIDI, fractional) of whatever sounds at `startSec` for
+ * `durationSec` in a buffer. Used when a note is added by hand (double-click
+ * on the grid) so the new target transposes relative to the real source pitch.
+ * Returns null for unpitched or silent material.
+ */
+export function estimatePitchMidiAt(buffer, startSec, durationSec = 0.25) {
+  if (!buffer || typeof buffer.getChannelData !== 'function') return null;
+  const sr = buffer.sampleRate || 44100;
+  const total = (Number(buffer.length) || 0) / sr;
+  const start = Math.max(0, Math.min(total, Number(startSec) || 0));
+  const dur = Math.max(0.08, Math.min(0.35, Number(durationSec) || 0.25, total - start));
+  if (dur < 0.08) return null;
+  const { mono, srD } = prepareMono(buffer, start, Math.min(total, start + dur));
+  const YW = Math.max(120, Math.round(0.03 * srD));
+  const minLag = Math.max(8, Math.floor(srD / PITCH_MAX_HZ));
+  const maxLag = Math.min(340, Math.floor(srD / PITCH_MIN_HZ));
+  if (mono.length < YW + maxLag) return null;
+  const yin = new Float32Array(maxLag + 2);
+  const vals = [];
+  const span = mono.length - YW - maxLag;
+  for (let k = 0; k < 5; k++) {
+    const pos = Math.round((span * k) / 4);
+    const m = yinFrame(mono, pos, YW, minLag, maxLag, yin, srD);
+    if (Number.isFinite(m)) vals.push(m);
+  }
+  if (!vals.length) return null;
+  vals.sort((a, b) => a - b);
+  return vals[Math.floor(vals.length / 2)];
+}

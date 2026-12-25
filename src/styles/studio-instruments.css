@@ -7,11 +7,16 @@
 /* Entry points: toolbar, header badge, timeline clips, track headers         */
 /* -------------------------------------------------------------------------- */
 
-.st-tool-vi, .st-tool-ap { color: rgba(255, 255, 255, 0.8); }
-.st-tool-vi:hover, .st-tool-ap:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
-.st-tool-vi.is-on, .st-tool-ap.is-on {
+.st-tool-vi, .st-tool-ap, .st-tool-vt { color: rgba(255, 255, 255, 0.8); }
+.st-tool-vi:hover, .st-tool-ap:hover, .st-tool-vt:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
+.st-tool-vi.is-on, .st-tool-ap.is-on, .st-tool-vt.is-on {
   background: rgba(241, 44, 24, 0.24); color: #fff;
   box-shadow: inset 0 0 0 1px rgba(241, 44, 24, 0.46);
+}
+.st-tool-vt { color: #7dd3fc; }
+.st-tool-vt.is-on {
+  background: linear-gradient(180deg, #0ea5e9, #0284c7); color: #fff;
+  box-shadow: 0 4px 14px rgba(14, 165, 233, 0.34);
 }
 
 .st-me-tool {

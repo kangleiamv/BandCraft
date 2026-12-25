@@ -16,6 +16,7 @@ import './styles/studio-effects.css';
 import './styles/studio-instruments.css';
 import './styles/studio-addtrack.css';
 import './styles/studio-trackbar.css';
+import './styles/studio-vocaltune.css';
 
 createRoot(document.getElementById('root')).render(
   <React.StrictMode>
