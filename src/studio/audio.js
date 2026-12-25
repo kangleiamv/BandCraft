@@ -5,9 +5,13 @@
  */
 import { createEffectChain } from './effects.js';
 import { createAutoPitchChain } from './autopitch.js';
+import { paramDef } from './effectsModel.js';
 import { getInstrument } from './instrumentsCatalog.js';
 import { scheduleInstrumentNote } from './instruments.js';
 import { getTunedClipBuffer } from './vocalTune.js';
+import { pitchShiftChannels, timeStretchChannels, resampleChannels } from './audioTools.js';
+import { scheduleAutomationParam, automationValueAt } from './automation.js';
+import { bpmAtTime } from './tempo.js';
 
 let sharedCtx = null;
 
@@ -182,14 +186,129 @@ export function isTrackAudible(track, anySolo) {
   return anySolo ? Boolean(track.solo) : true;
 }
 
+/* ------------------------------------------------------------------ */
+/* Non-destructive clip processing (pitch shift / time stretch / tempo) */
+/* ------------------------------------------------------------------ */
+
+const processedCache = new Map();
+const PROCESSED_CACHE_MAX = 28;
+
+export function clampClipRate(rate) {
+  const r = Number(rate);
+  return Number.isFinite(r) ? Math.min(4, Math.max(0.25, r)) : 1;
+}
+
+/** Total stretch rate for a clip at a given target project tempo. */
+export function clipStretchRate(clip, targetBpm = 0) {
+  let rate = clampClipRate(clip?.timeStretch ?? 1);
+  const follow = Boolean(clip?.followTempo) && Number(clip?.origBpm) > 0 && Number(targetBpm) > 0;
+  if (follow) rate = clampClipRate(rate * (Number(targetBpm) / Number(clip.origBpm)));
+  return rate;
+}
+
 /**
- * Offline-render the audible project (audio clips, MIDI instrument clips with
- * track effects and AutoPitch) to a stereo WAV Blob.
+ * Return the playable form of an audio clip: Vocal Tune render first, then
+ * WSOLA time stretch / pitch shift. Returns { buffer, windowStart, timeScale }.
+ * `timeScale` converts base-buffer times to processed-buffer times (1 / stretch rate).
  */
-export async function renderMix(tracks, clips, { bpm = 92, resolveBuffer = loadAudioBuffer } = {}) {
-  const anySolo = tracks.some((t) => t.solo);
+export function getProcessedClipBuffer(ctx, clip, base, { targetBpm = 0, retune = true } = {}) {
+  const tuned = retune ? getTunedClipBuffer(ctx, clip, base) : { buffer: base, windowStart: 0 };
+  const rate = clipStretchRate(clip, targetBpm);
+  const semi = Math.min(24, Math.max(-24, Number(clip?.pitchShift) || 0));
+  if (Math.abs(rate - 1) < 0.004 && Math.abs(semi) < 0.01) {
+    return { buffer: tuned.buffer, windowStart: tuned.windowStart, timeScale: 1 };
+  }
+  const sr = tuned.buffer.sampleRate;
+  const chCount = Math.min(2, tuned.buffer.numberOfChannels || 1);
+  const key = `${clip?.id || ''}|${clip?.audioUrl || ''}|${clip?.vocalTune ? JSON.stringify(clip.vocalTune) : ''}|${sr}|${rate.toFixed(4)}|${semi.toFixed(2)}|${tuned.windowStart}`;
+  const hit = processedCache.get(key);
+  if (hit) {
+    processedCache.delete(key); processedCache.set(key, hit);
+    return { buffer: hit, windowStart: tuned.windowStart / rate, timeScale: 1 / rate };
+  }
+  try {
+    let channels = [];
+    for (let c = 0; c < chCount; c++) channels.push(tuned.buffer.getChannelData(c));
+    if (Math.abs(semi) >= 0.01) channels = pitchShiftChannels(channels, sr, semi);
+    if (Math.abs(rate - 1) >= 0.004) channels = timeStretchChannels(channels, sr, rate);
+    const frames = Math.max(1, channels[0].length);
+    const out = ctx.createBuffer(channels.length, frames, sr);
+    for (let c = 0; c < channels.length; c++) out.copyToChannel(channels[c], c);
+    processedCache.set(key, out);
+    while (processedCache.size > PROCESSED_CACHE_MAX) {
+      const first = processedCache.keys().next().value;
+      processedCache.delete(first);
+    }
+    return { buffer: out, windowStart: tuned.windowStart / rate, timeScale: 1 / rate };
+  } catch (err) {
+    console.warn('[audio] clip processing failed — using dry audio', err);
+    return { buffer: tuned.buffer, windowStart: tuned.windowStart, timeScale: 1 };
+  }
+}
+
+function normToParamValue(slug, paramSlug, norm) {
+  const d = paramDef(slug, paramSlug);
+  if (!d || d.kind !== 'float') return null;
+  const t = Math.min(1, Math.max(0, Number(norm) || 0));
+  return d.min + (d.max - d.min) * t;
+}
+
+/** Per-track effect list with automated parameters evaluated at time t. */
+export function effectsAtTime(track, t) {
+  const fx = track?.effects || [];
+  if (!fx.length) return fx;
+  const lanes = (track.automation || []).filter((l) => l.target === 'effect' && l.points?.length);
+  if (!lanes.length) return fx;
+  let out = null;
+  for (const lane of lanes) {
+    const index = fx.findIndex((e) => e.id === lane.effectId);
+    if (index < 0) continue;
+    const value = normToParamValue(fx[index].slug, lane.param, automationValueAt(lane, t));
+    if (value == null) continue;
+    if (!out) out = fx.slice();
+    if (out[index] === fx[index]) out[index] = { ...fx[index], params: { ...fx[index].params } };
+    out[index].params = { ...out[index].params, [lane.param]: value };
+  }
+  return out || fx;
+}
+
+function connectNode(ctx, from, to) {
+  try { from.connect(to); return true; } catch { return false; }
+}
+
+function makePanner(ctx) {
+  if (typeof ctx.createStereoPanner === 'function') {
+    try { return ctx.createStereoPanner(); } catch { /* fall through */ }
+  }
+  return ctx.createGain();
+}
+
+function setPanValue(node, value) {
+  const v = Math.min(1, Math.max(-1, Number(value) || 0));
+  if (node.pan) node.pan.value = v;
+}
+
+/**
+ * Offline-render the audible project (audio clips, MIDI instrument clips, track
+ * AutoPitch, effects, pan, groups, bus routing + aux sends, master effects,
+ * automation and the tempo map) to a WAV/AIFF-ready AudioBuffer.
+ */
+export async function renderMix(tracks, clips, opts = {}) {
+  const {
+    bpm = 92, resolveBuffer = loadAudioBuffer, timeSignature, tempoMap, masterEffects = [],
+    buses = [], settings = null, onlyTrackIds = null, sampleRate = 44100, ignoreMute = false,
+    groups = [],
+  } = opts;
+  void settings;
+  const tempoDoc = { bpm, timeSignature, tempoMap: tempoMap || [] };
+  const allTracks = (tracks || []).filter((t) => !onlyTrackIds || onlyTrackIds.has(t.id));
+  const mutedGroups = new Set((groups || []).filter((g) => g.muted).map((g) => g.id));
+  const pool = ignoreMute ? allTracks.slice() : allTracks.filter((t) => !(t.groupId && mutedGroups.has(t.groupId)));
+  const anySolo = !ignoreMute && pool.some((t) => t.solo);
   const audibleTracks = new Map();
-  for (const t of tracks) if (isTrackAudible(t, anySolo)) audibleTracks.set(t.id, t);
+  for (const t of pool) {
+    if (ignoreMute || isTrackAudible(t, anySolo)) audibleTracks.set(t.id, t);
+  }
 
   const audioClips = clips.filter((c) => audibleTracks.has(c.trackId) && c.kind !== 'midi' && c.audioUrl);
   const midiClips = clips.filter((c) => {
@@ -199,7 +318,8 @@ export async function renderMix(tracks, clips, { bpm = 92, resolveBuffer = loadA
       && Number(c.duration) > 0.01;
   });
   if (!audioClips.length && !midiClips.length) {
-    throw new Error(anySolo || tracks.some((t) => t.muted)
+    if (onlyTrackIds) throw new Error('This track has no audible clips to render.');
+    throw new Error(anySolo || allTracks.some((t) => t.muted)
       ? 'No audible clips — un-mute a track or turn solo off.'
       : 'Add an audio clip or MIDI notes to your timeline before mixing.');
   }
@@ -216,7 +336,6 @@ export async function renderMix(tracks, clips, { bpm = 92, resolveBuffer = loadA
 
   const entries = [];
   for (const clip of audioClips) {
-    // Make sure the buffer is actually decoded (resolvedBuffers cache or resolveBuffer).
     const buffer = buffers.get(clip.audioUrl) || await resolveBuffer(clip.audioUrl);
     if (!buffer) continue;
     const offset = clamp(clip.offset || 0, 0, Math.max(0, buffer.duration - 0.02));
@@ -233,17 +352,24 @@ export async function renderMix(tracks, clips, { bpm = 92, resolveBuffer = loadA
   let duration = 0;
   for (const e of entries) duration = Math.max(duration, e.start + e.dur);
   for (const c of midiClips) duration = Math.max(duration, Math.max(0, Number(c.start) || 0) + (Number(c.duration) || 0));
-  if (duration > 420) {
-    throw new Error('That mix is longer than 7 minutes. Move clips closer together before mixing or publishing.');
+  duration = Math.max(duration, 0.05);
+  if (duration > 600) {
+    throw new Error('That mix is longer than 10 minutes. Move clips closer together before mixing.');
   }
-  if (duration <= 0.01) throw new Error('No audible audio or MIDI notes to mix.');
 
   const OfflineCtor = window.OfflineAudioContext || window.webkitOfflineAudioContext;
   if (!OfflineCtor) throw new Error('Offline rendering is not supported in this browser.');
-  const sampleRate = 44100;
+  const requestedRate = [44100, 48000, 96000, 192000].includes(Number(sampleRate)) ? Number(sampleRate) : 44100;
+  let renderRate = requestedRate;
   const tail = midiClips.length ? 0.55 : 0;
-  const frames = Math.max(1, Math.ceil((duration + tail) * sampleRate));
-  const ctx = new OfflineCtor(2, frames, sampleRate);
+  const makeCtx = (rate) => {
+    const frames = Math.max(1, Math.ceil((duration + tail) * rate));
+    return new OfflineCtor(2, frames, rate);
+  };
+  let ctx;
+  try { ctx = makeCtx(renderRate); } catch { renderRate = 44100; ctx = makeCtx(renderRate); }
+  const bpmN = clamp(bpm, 40, 240);
+  const rateRatio = requestedRate / renderRate;
 
   const master = ctx.createGain();
   master.gain.value = 0.9;
@@ -253,15 +379,60 @@ export async function renderMix(tracks, clips, { bpm = 92, resolveBuffer = loadA
   comp.ratio.value = 3;
   comp.attack.value = 0.005;
   comp.release.value = 0.18;
-  master.connect(comp);
   comp.connect(ctx.destination);
 
   const fxChains = [];
   const apChains = [];
-  const trackGains = new Map();
-  const bpmN = clamp(bpm, 40, 240);
+  const busChains = [];
+  const busInputs = new Map();
 
-  // Per-track bus: track gain → [AutoPitch] → effect chain → master.
+  // Master effects insert (between master gain and the mastering compressor).
+  let masterOut = master;
+  const activeMasterFx = (masterEffects || []).some((e) => !e.bypass);
+  if (activeMasterFx) {
+    try {
+      const mChain = await createEffectChain(ctx, masterEffects, { bpm: bpmN });
+      master.connect(mChain.input);
+      mChain.output.connect(comp);
+      masterOut = mChain;
+      fxChains.push(mChain);
+    } catch (err) {
+      console.warn('[fx] could not build master effects', err);
+      master.connect(comp);
+    }
+  } else {
+    master.connect(comp);
+  }
+  void masterOut;
+
+  // Bus channels (submixes + aux returns): bus gain → pan → bus effects → master.
+  for (const bus of buses || []) {
+    if (!bus || bus.muted) continue;
+    try {
+      const input = ctx.createGain();
+      input.gain.value = clamp(bus.volume ?? 0.85, 0, 2);
+      const pan = makePanner(ctx);
+      setPanValue(pan, bus.pan || 0);
+      input.connect(pan);
+      let chain = null;
+      if ((bus.effects || []).some((e) => !e.bypass)) {
+        try {
+          chain = await createEffectChain(ctx, bus.effects, { bpm: bpmN });
+          pan.connect(chain.input);
+          chain.output.connect(master);
+          fxChains.push(chain);
+        } catch (err) { console.warn(`[fx] could not build bus effects for "${bus.name}"`, err); chain = null; }
+      }
+      if (!chain) pan.connect(master);
+      busInputs.set(bus.id, { input, chain, pan, bus });
+      if (chain) busChains.push(chain);
+    } catch { /* skip bus */ }
+  }
+
+  const trackGains = new Map();
+  const trackNodes = new Map();
+
+  // Per-track bus: gain → [AutoPitch] → effect chain (serial + parallel lanes) → pan → output bus / master.
   for (const track of audibleTracks.values()) {
     if (!entries.some((e) => e.track?.id === track.id) && !midiClips.some((c) => c.trackId === track.id)) continue;
     let chain = null;
@@ -281,31 +452,76 @@ export async function renderMix(tracks, clips, { bpm = 92, resolveBuffer = loadA
       }
     }
     const gain = ctx.createGain();
-    gain.gain.value = clamp(track.volume ?? 0.85, 0, 2);
+    const baseVol = ignoreMute ? (track.volume ?? 0.85) : clamp(track.volume ?? 0.85, 0, 2);
+    gain.gain.value = baseVol;
+    const pan = makePanner(ctx);
+    setPanValue(pan, track.pan || 0);
     let node = gain;
     if (ap) { node.connect(ap.input); node = ap.output; apChains.push(ap); }
-    if (chain) {
-      node.connect(chain.input);
-      chain.output.connect(master);
-      fxChains.push(chain);
-    } else {
-      node.connect(master);
+    if (chain) { node.connect(chain.input); node = chain.output; fxChains.push(chain); }
+    node.connect(pan);
+
+    const dest = busInputs.get(track.output) || null;
+    pan.connect(dest ? dest.input : master);
+
+    // Aux sends (post-fader, post-effects) to bus inputs.
+    for (const send of track.sends || []) {
+      if (!(send.level > 0.001)) continue;
+      const target = busInputs.get(send.busId);
+      if (!target) continue;
+      try {
+        const sg = ctx.createGain();
+        sg.gain.value = clamp(send.level, 0, 1.5);
+        pan.connect(sg);
+        sg.connect(target.input);
+      } catch { /* skip */ }
     }
+
+    // Mixer automation (volume + pan) scheduled natively on the audio params.
+    for (const lane of track.automation || []) {
+      if (!lane.points?.length) continue;
+      if (lane.target === 'volume') {
+        scheduleAutomationParam(gain.gain, lane, baseVol, { from: 0, to: duration + tail });
+      } else if (lane.target === 'pan') {
+        if (pan.pan) scheduleAutomationParam(pan.pan, lane, track.pan || 0, { from: 0, to: duration + tail });
+      }
+    }
+
     trackGains.set(track.id, gain);
+    // Post-FX pre-pan tap for sidechain key routing.
+    const inputNode = ctx.createGain();
+    inputNode.gain.value = 1;
+    node.connect(inputNode);
+    trackNodes.set(track.id, { gain, chain, pan, inputNode });
   }
 
-  // Audio clips.
+  // Sidechain key routing: `sidechainSource` names a source track (post-FX pan tap) or bus.
+  const keyTap = new Map();
+  for (const [trackId, nodes] of trackNodes) keyTap.set(trackId, nodes.inputNode || nodes.pan);
+  for (const [busId, b] of busInputs) keyTap.set(busId, b.input);
+  const keyResolver = (entry) => keyTap.get(entry?.sidechainSource) || null;
+  for (const c of fxChains) { try { c.refreshSidechains?.(keyResolver); } catch { /* noop */ } }
+
+  // Audio clips (non-destructive tuning + stretch/pitch + clip gain).
   for (const e of entries) {
     const dest = trackGains.get(e.track?.id);
     if (!dest) continue;
     try {
-      // Vocal Tune Studio: offline mixdown hears the exact same PSOLA-rendered
-      // buffer as live playback (windowStart shifts the source read position).
-      const tuned = getTunedClipBuffer(ctx, e.clip, e.buffer);
+      const proc = getProcessedClipBuffer(ctx, e.clip, e.buffer, { targetBpm: bpmN });
       const src = ctx.createBufferSource();
-      src.buffer = tuned.buffer;
-      src.connect(dest);
-      src.start(e.start, Math.max(0, e.offset - tuned.windowStart), e.dur);
+      src.buffer = proc.buffer;
+      const g = Number(e.clip.gain);
+      const clipGain = Number.isFinite(g) && g >= 0 ? Math.min(4, g) : 1;
+      if (Math.abs(clipGain - 1) > 0.001) {
+        const gn = ctx.createGain();
+        gn.gain.value = clipGain;
+        src.connect(gn);
+        gn.connect(dest);
+      } else {
+        src.connect(dest);
+      }
+      const scale = proc.timeScale || 1;
+      src.start(e.start, Math.max(0, (e.offset - 0) * scale - proc.windowStart), Math.max(0.005, e.dur * scale));
     } catch (err) {
       console.warn('[mix] could not schedule audio clip', err);
     }
@@ -355,6 +571,59 @@ export async function renderMix(tracks, clips, { bpm = 92, resolveBuffer = loadA
     throw new Error('No audible audio or MIDI notes to mix.');
   }
 
+  // Automated effect parameters: applied at each breakpoint via OfflineAudioContext.suspend.
+  const fxEvents = [];
+  for (const track of audibleTracks.values()) {
+    const nodes = trackNodes.get(track.id);
+    if (!nodes?.chain) continue;
+    for (const lane of track.automation || []) {
+      if (lane.target !== 'effect' || !lane.points?.length) continue;
+      for (const p of lane.points) {
+        if (p.time > 0.01 && p.time < duration) fxEvents.push({ time: p.time, trackId: track.id, effectId: lane.effectId, param: lane.param, value: p.value });
+      }
+    }
+  }
+  fxEvents.sort((a, b) => a.time - b.time);
+  if (fxEvents.length && typeof ctx.suspend === 'function') {
+    let lastT = 0;
+    let eventIndex = 0;
+    while (eventIndex < fxEvents.length) {
+      const t = Math.ceil(fxEvents[eventIndex].time * 1000) / 1000;
+      const batch = [];
+      while (eventIndex < fxEvents.length && fxEvents[eventIndex].time <= t + 0.002) batch.push(fxEvents[eventIndex++]);
+      if (t <= lastT + 0.012 || t >= duration) continue;
+      lastT = t;
+      try {
+        ctx.suspend(t).then(() => {
+          const perTrack = new Map();
+          for (const ev of batch) {
+            if (!perTrack.has(ev.trackId)) perTrack.set(ev.trackId, []);
+            perTrack.get(ev.trackId).push(ev);
+          }
+          for (const [trackId, list] of perTrack) {
+            const track = audibleTracks.get(trackId);
+            const chain = trackNodes.get(trackId)?.chain;
+            if (!track || !chain) continue;
+            // Re-evaluate every automated lane (not just this breakpoint's event)
+            // so multiple lanes and non-event breakpoints stay coherent.
+            const nextFx = (track.effects || []).map((e) => {
+              const lanes = (track.automation || []).filter((l) => l.target === 'effect' && l.effectId === e.id && l.points?.length);
+              if (!lanes.length) return e;
+              const params = { ...e.params };
+              for (const lane of lanes) {
+                const v = normToParamValue(e.slug, lane.param, automationValueAt(lane, t));
+                if (v != null) params[lane.param] = v;
+              }
+              return { ...e, params };
+            });
+            try { chain.update(nextFx, bpmAtTime(tempoDoc, t)); } catch { /* noop */ }
+          }
+          ctx.resume();
+        }).catch(() => {});
+      } catch { /* suspend unsupported */ }
+    }
+  }
+
   let rendered;
   try {
     rendered = await ctx.startRendering();
@@ -363,11 +632,27 @@ export async function renderMix(tracks, clips, { bpm = 92, resolveBuffer = loadA
     for (const a of apChains) { try { a.dispose(); } catch { /* noop */ } }
     for (const h of midiHandles) { try { h.cancel?.(); } catch { /* noop */ } }
   }
+
+  // Requested sample rate above what OfflineAudioContext supports: resample the result.
+  if (rateRatio !== 1) {
+    try {
+      const chans = [];
+      for (let c = 0; c < rendered.numberOfChannels; c++) chans.push(rendered.getChannelData(c));
+      const res = resampleChannels(chans, rateRatio);
+      const out = new AudioBuffer({ length: res[0].length, numberOfChannels: res.length, sampleRate: requestedRate });
+      for (let c = 0; c < res.length; c++) out.copyToChannel(res[c], c);
+      rendered = out;
+    } catch (err) {
+      console.warn('[mix] could not resample to requested rate', err);
+    }
+  }
+
   return {
     buffer: rendered,
     blob: bufferToWavBlob(rendered),
     duration: rendered.duration,
     midiNotes: noteCount.n,
+    sampleRate: rendered.sampleRate,
   };
 }
 

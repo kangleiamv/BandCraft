@@ -7,6 +7,7 @@
  * Returns a handle: { release(when), stop() }.
  */
 import { getInstrument, DEFAULT_INSTRUMENT_ID } from './instrumentsCatalog.js';
+import { isSoundfontReady, scheduleSoundfontNote } from './soundfont.js';
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, Number.isFinite(Number(v)) ? Number(v) : a));
 const clamp01 = (v) => clamp(v, 0, 1);
@@ -803,6 +804,13 @@ export function scheduleInstrumentNote(ctx, dest, instrument, midi, velocity = 0
   const ctrl = controls || ins.controls || {};
   if (ins.engine === 'drum') {
     return scheduleDrumNote(ctx, dest, ins, midi, velocity, when, ctrl, opts);
+  }
+  if (ins.engine === 'sf2') {
+    const assetId = ins.sf2?.assetId;
+    if (!assetId || !isSoundfontReady(assetId)) {
+      throw new Error(`SoundFont for “${ins.name}” is still loading — try again in a moment.`);
+    }
+    return scheduleSoundfontNote(ctx, dest, ins, midi, velocity, when, duration, ctrl, opts);
   }
   return scheduleSynthNote(ctx, dest, ins, midi, velocity, when, duration, ctrl, opts);
 }

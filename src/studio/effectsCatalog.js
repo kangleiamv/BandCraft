@@ -42,18 +42,18 @@ export const NOTE_LABELS = {
 export const EFFECT_GROUPS = [
   { slug: "recommended", name: "Recommended", desc: "", effects: ["vocalVerb2", "shimmer", "visualEq", "multibandComp2", "cleanLimiter", "threeBandEq", "beatSyncDelay2", "bossGE7", "gater2", "chorus", "simpleStudioReverb", "la2aCompr", "enhancer", "shaper"] },
   { slug: "oneKnob", name: "One Knobs", desc: "Get studio quality sound quickly with these powerful One Knob effects.", effects: ["oneKnobBrighter", "oneKnobEcho", "oneKnobPunchy", "oneKnobRoom", "oneKnobBassy", "oneKnobLeveller", "oneKnobDirty", "oneKnobToasty"] },
-  { slug: "polish", name: "Polish", desc: "Eliminate unwanted background noise, such as hiss or hum, for a cleaner sound.", effects: ["antiSqueal", "deEsser", "expGate"] },
+  { slug: "polish", name: "Polish", desc: "Eliminate unwanted background noise, such as hiss or hum, for a cleaner sound.", effects: ["antiSqueal", "deEsser", "expGate", "denoiser"] },
   { slug: "ampsCabs", name: "Amps & Cabs", desc: "Recreate the tone of guitar amplifiers and speaker cabinets for a rich, authentic sound.", effects: ["guitarAmp", "cabinet", "genericAmp", "guitarCab"] },
   { slug: "pitchShift", name: "Pitch Shift", desc: "Effects for altering and shifting pitch creatively.", effects: ["multiShifter", "pitchShifter", "octaver"] },
-  { slug: "compressors", name: "Compressor", desc: "Manage your sound’s volume to keep it smooth and balanced.", effects: ["oneKnobLeveller", "oneKnobPunchy", "multibandComp2", "compander", "compressor", "backCompr", "la2aCompr", "rossCompr", "shaper"] },
+  { slug: "compressors", name: "Compressor", desc: "Manage your sound’s volume to keep it smooth and balanced.", effects: ["oneKnobLeveller", "oneKnobPunchy", "multibandComp2", "compander", "compressor", "backCompr", "la2aCompr", "rossCompr", "shaper", "sidechainCompressor"] },
   { slug: "limiter", name: "Limiter", desc: "Tame sharp and sudden volume changes.", effects: ["cleanLimiter", "compr1176", "la2aCompr", "masteringLimiter"] },
   { slug: "rhythmic", name: "Rhythmic", desc: "Add movement to your track with tempo-synced effects.", effects: ["pumper_v3", "gater2"] },
-  { slug: "eq", name: "EQ", desc: "Shape your tone by emphasizing or reducing specific frequencies.", effects: ["oneKnobBassy", "oneKnobBrighter", "visualEq", "threeBandEq", "threeBandEq2", "bossGE7", "filter"] },
+  { slug: "eq", name: "EQ", desc: "Shape your tone by emphasizing or reducing specific frequencies.", effects: ["oneKnobBassy", "oneKnobBrighter", "visualEq", "threeBandEq", "threeBandEq2", "bossGE7", "filter", "dynamicEq"] },
   { slug: "delay", name: "Delay", desc: "Create echoes or repeats to add depth and rhythm to your sound.", effects: ["oneKnobEcho", "ddelayPlus2", "beatSyncDelay2", "pingpongDelay"] },
   { slug: "modulation", name: "Modulation", desc: "Introduce motion or texture with effects like chorus or flanger.", effects: ["autoFilter", "autoPan", "autoWah", "bossCE5", "dimensionD", "ehSmallStone", "phaser", "mxrPhase90", "chorus", "tremolo", "bossVB2", "vocalDoubler"] },
   { slug: "distortion", name: "Distortion", desc: "Add grit or edge for a more powerful, aggressive sound.", effects: ["bitBandit", "lofi", "overdrive", "fuzzFace", "bossBD2", "mxrDistortion", "tubeScreamer", "bossMT2", "proCoRat", "bigMuffPi", "tubeScreamer2"] },
   { slug: "saturation", name: "Saturation", desc: "Enhance warmth and fullness with subtle “natural” distortion.", effects: ["oneKnobDirty", "oneKnobToasty", "exciter", "tapeSimulator", "enhancer"] },
-  { slug: "reverb", name: "Reverb", desc: "Recreate the ambiance of spaces like rooms, halls, or churches for added depth.", effects: ["oneKnobRoom", "vocalVerb2", "shimmer", "reverbHybrid", "springReverb2", "simpleStudioReverb", "univerb"] },
+  { slug: "reverb", name: "Reverb", desc: "Recreate the ambiance of spaces like rooms, halls, or churches for added depth.", effects: ["oneKnobRoom", "vocalVerb2", "shimmer", "reverbHybrid", "springReverb2", "simpleStudioReverb", "univerb", "convolutionReverb"] },
   { slug: "utility", name: "Utility", desc: "Essential effects for enhancing and shaping sound.", effects: ["antiSqueal", "gain2", "reverser", "stereoSpreader"] },
   { slug: "legacy", name: "Legacy", desc: "Outdated effects nearing deprecation.", effects: ["ddelay"] },
 ];
@@ -405,6 +405,59 @@ export const PRESETS = {
   "yachtyFilter_v3": {"slug":"yachtyFilter_v3","name":"Yachty Filter","desc":"Voice effect for that Lil Yachty sound.","packs":["voice","videoMix"],"mem":true,"chain":[{"slug":"expGate","bypass":false,"params":{"attack":0.005,"release":0.1,"threshold":-35.3}},{"slug":"bossGE7","bypass":false,"params":{"gainAt100Hz":3.0,"gainAt1600Hz":-3.0,"gainAt200Hz":2.0,"gainAt3200Hz":5.0,"gainAt400Hz":-2.0,"gainAt6400Hz":3.0,"gainAt800Hz":2.0,"level":-2.0}},{"slug":"deEsser","bypass":false,"params":{"frequency":7852.0,"threshold":-27.3}},{"slug":"la2aCompr","bypass":false,"params":{"makeupGain":6.9,"threshold":30.0,"mode":"compress"}},{"slug":"ddelayPlus2","bypass":false,"params":{"delayTimeMsec":0.48,"dry":0.9,"feedback":0.06,"hpf":97.0,"level":3.0,"lpf":2500.0,"spread":0.8,"wet":0.07,"delayTimeBeats":"quarterNote","delayUnitSelection":"delayTimeMsec"}},{"slug":"reverbHybrid","bypass":false,"params":{"dampening":7195.0,"dryWetMix":0.11,"roomSize":1.3,"spread":2.0,"irType":"churchShort"}}]},
 };
 
+
+/* ------------------------------------------------------------------ */
+/* Extended engine effects (real Web Audio / AudioWorklet DSP)         */
+/* ------------------------------------------------------------------ */
+const EXTRA_EFFECTS = {
+  denoiser: {
+    slug: "denoiser", name: "Denoiser", subtitle: "Noise Reduction",
+    desc: "Removes steady background noise and hiss with an adaptive downward expander.", groups: ["polish"], mem: true, isNew: true, hidden: false, theme: null,
+    params: [
+      { slug: "amount", name: "Reduction", kind: "float", def: 0.7, min: 0, max: 1, scale: "lin", unit: "", step: 0.01, dMin: 0, dMax: 100, dUnit: "%", desc: "How much level is removed below the noise threshold." },
+      { slug: "threshold", name: "Threshold", kind: "float", def: -42, min: -70, max: -20, scale: "lin", unit: "dB", step: 0.5, dMin: -70, dMax: -20, dUnit: "dB", desc: "Noise floor level." },
+      { slug: "release", name: "Release", kind: "float", def: 0.12, min: 0.02, max: 0.6, scale: "lin", unit: "s", step: 0.01, dMin: 20, dMax: 600, dUnit: "ms", desc: "How quickly the gate closes after sound stops." },
+      { slug: "mix", name: "Mix", kind: "float", def: 1, min: 0, max: 1, scale: "lin", unit: "", step: 0.01, dMin: 0, dMax: 100, dUnit: "%", desc: "Dry/wet balance." },
+    ],
+  },
+  dynamicEq: {
+    slug: "dynamicEq", name: "Dynamic EQ", subtitle: "Equalizer",
+    desc: "Bell EQ that only boosts or cuts when the selected band gets loud — tames resonances and harshness.", groups: ["eq"], mem: true, isNew: true, hidden: false, theme: null,
+    params: [
+      { slug: "frequency", name: "Frequency", kind: "float", def: 3200, min: 80, max: 12000, scale: "log", unit: "Hz", step: 1, dMin: 0, dMax: 0, dUnit: "Hz", desc: "Centre frequency of the dynamic bell." },
+      { slug: "q", name: "Q", kind: "float", def: 1.4, min: 0.3, max: 8, scale: "lin", unit: "", step: 0.1, dMin: 0.3, dMax: 8, dUnit: "", desc: "Bandwidth of the bell." },
+      { slug: "gain", name: "Gain", kind: "float", def: 6, min: -15, max: 15, scale: "lin", unit: "dB", step: 0.1, dMin: -15, dMax: 15, dUnit: "dB", desc: "Bell gain applied when the band is above threshold." },
+      { slug: "threshold", name: "Threshold", kind: "float", def: -28, min: -60, max: 0, scale: "lin", unit: "dB", step: 0.5, dMin: -60, dMax: 0, dUnit: "dB", desc: "Band level at which the bell fully engages." },
+      { slug: "mix", name: "Mix", kind: "float", def: 1, min: 0, max: 1, scale: "lin", unit: "", step: 0.01, dMin: 0, dMax: 100, dUnit: "%", desc: "Dry/wet balance." },
+    ],
+  },
+  convolutionReverb: {
+    slug: "convolutionReverb", name: "Convolution Reverb", subtitle: "Reverb",
+    desc: "Convolution reverb using real generated impulse responses — halls, rooms, plates and churches.", groups: ["reverb"], mem: true, isNew: true, hidden: false, theme: null,
+    params: [
+      { slug: "mix", name: "Mix", kind: "float", def: 0.35, min: 0, max: 1, scale: "lin", unit: "", step: 0.01, dMin: 0, dMax: 100, dUnit: "%", desc: "Dry/wet balance." },
+      { slug: "decay", name: "Decay", kind: "float", def: 2.2, min: 0.2, max: 10, scale: "log", unit: "s", step: 0.05, dMin: 0.2, dMax: 10, dUnit: "s", desc: "Impulse response length." },
+      { slug: "preDelay", name: "Pre-delay", kind: "float", def: 0.02, min: 0, max: 0.2, scale: "lin", unit: "s", step: 0.005, dMin: 0, dMax: 200, dUnit: "ms", desc: "Delay before the reverb tail." },
+      { slug: "brightness", name: "Brightness", kind: "float", def: 7000, min: 800, max: 16000, scale: "log", unit: "Hz", step: 50, dMin: 0, dMax: 0, dUnit: "Hz", desc: "High-frequency damping of the space." },
+      { slug: "kind", name: "Space", kind: "enum", def: "hall", enumType: "Dropdown", desc: "Type of acoustic space.", choices: [["hall", "Hall"], ["room", "Room"], ["plate", "Plate"], ["chamber", "Chamber"], ["church", "Cathedral"]] },
+    ],
+  },
+  sidechainCompressor: {
+    slug: "sidechainCompressor", name: "Sidechain Compressor", subtitle: "Compressor",
+    desc: "Ducks this track using the key signal from another track — classic pumping and kick-triggered compression.", groups: ["compressors"], mem: true, isNew: true, hidden: false, theme: null,
+    params: [
+      { slug: "threshold", name: "Threshold", kind: "float", def: -24, min: -60, max: 0, scale: "lin", unit: "dB", step: 0.5, dMin: -60, dMax: 0, dUnit: "dB", desc: "Key level at which compression starts." },
+      { slug: "ratio", name: "Ratio", kind: "float", def: 4, min: 1, max: 20, scale: "lin", unit: ":1", step: 0.1, dMin: 1, dMax: 20, dUnit: ":1", desc: "How strongly the key signal ducks this track." },
+      { slug: "attack", name: "Attack", kind: "float", def: 0.01, min: 0.001, max: 0.2, scale: "lin", unit: "s", step: 0.001, dMin: 1, dMax: 200, dUnit: "ms", desc: "How fast the ducker reacts." },
+      { slug: "release", name: "Release", kind: "float", def: 0.15, min: 0.02, max: 1, scale: "lin", unit: "s", step: 0.01, dMin: 20, dMax: 1000, dUnit: "ms", desc: "How quickly the level recovers." },
+      { slug: "makeup", name: "Makeup", kind: "float", def: 3, min: -12, max: 24, scale: "lin", unit: "dB", step: 0.5, dMin: -12, dMax: 24, dUnit: "dB", desc: "Output gain after compression." },
+      { slug: "mix", name: "Mix", kind: "float", def: 1, min: 0, max: 1, scale: "lin", unit: "", step: 0.01, dMin: 0, dMax: 100, dUnit: "%", desc: "Dry/wet balance." },
+    ],
+  },
+};
+for (const [slug, def] of Object.entries(EXTRA_EFFECTS)) EFFECTS[slug] = def;
+export const EXTRA_EFFECT_SLUGS = Object.keys(EXTRA_EFFECTS);
+
 export const PRESET_SLUGS = Object.keys(PRESETS);
 
-export const FX_CATALOG_STATS = {"effects":74,"groups":16,"presets":245,"presetGroups":12,"hiddenEffects":5};
+export const FX_CATALOG_STATS = {"effects":78,"groups":16,"presets":245,"presetGroups":12,"hiddenEffects":5};

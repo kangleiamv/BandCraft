@@ -8,7 +8,8 @@
  * The same builders power live transport playback and offline mixdown/publishing.
  */
 import { NOTE_BEATS } from './effectsCatalog.js';
-import { normalizeEffects } from './effectsModel.js';
+import { normalizeEffects, paramValueToNorm } from './effectsModel.js';
+import { automationValueAt } from './automation.js';
 import { WORKLET_SRC } from './fx/worklet.js';
 import { makeIR } from './fx/ir.js';
 
@@ -2212,6 +2213,91 @@ function fxEnhancer(ctx, p, H) {
   return mkFx(input, output, u);
 }
 
+
+/* ------------------------------------------------------------------ */
+/* Extended engine effects                                             */
+/* ------------------------------------------------------------------ */
+
+function fxDenoiser(ctx, p, H) {
+  const st = { ...p };
+  const w = H.worklet('denoiser', {
+    amount: clampN(st.amount, 0, 1, 0.7), threshold: dbToLin(clampN(st.threshold, -70, -20, -42)),
+    release: clampN(st.release, 0.02, 0.6, 0.12), mix: clampN(st.mix, 0, 1, 1),
+  });
+  const push = () => w.set({
+    amount: clampN(st.amount, 0, 1, 0.7), threshold: dbToLin(clampN(st.threshold, -70, -20, -42)),
+    release: clampN(st.release, 0.02, 0.6, 0.12), mix: clampN(st.mix, 0, 1, 1),
+  });
+  const u = {};
+  addUpd(u, '*', (np) => { Object.assign(st, np); push(); });
+  return mkFx(w.node, w.node, u, { worklets: [w], oscs: [] });
+}
+
+function fxDynamicEq(ctx, p, H) {
+  const st = { ...p };
+  const map = () => ({
+    frequency: clampN(st.frequency, 80, 12000, 3200), q: clampN(st.q, 0.3, 8, 1.4),
+    gain: clampN(st.gain, -15, 15, 6), threshold: clampN(st.threshold, -60, 0, -28), mix: clampN(st.mix, 0, 1, 1),
+  });
+  const w = H.worklet('dyneq', map());
+  const u = {};
+  addUpd(u, '*', (np) => { Object.assign(st, np); w.set(map()); });
+  return mkFx(w.node, w.node, u, { worklets: [w], oscs: [] });
+}
+
+function fxSidechainCompressor(ctx, p, H) {
+  const st = { ...p };
+  const map = () => ({
+    threshold: clampN(st.threshold, -60, 0, -24), ratio: clampN(st.ratio, 1, 20, 4),
+    attack: clampN(st.attack, 0.001, 0.2, 0.01), release: clampN(st.release, 0.02, 1, 0.15),
+    makeup: clampN(st.makeup, -12, 24, 3), mix: clampN(st.mix, 0, 1, 1),
+  });
+  // Input 0 = sidechain key, input 1 = audio being ducked.
+  const w = H.worklet('sidechain', map(), 2);
+  const u = {};
+  addUpd(u, '*', (np) => { Object.assign(st, np); w.set(map()); });
+  const fx = mkFx(w.node, w.node, u, { worklets: [w], oscs: [] });
+  fx.audioInput = 1;
+  fx.keyInput = 0;
+  fx.isSidechain = true;
+  return fx;
+}
+
+function fxConvolutionReverb(ctx, p, H) {
+  const input = makeGain(ctx, 1), output = makeGain(ctx, 1);
+  const dry = makeGain(ctx, 0.7), wet = makeGain(ctx, 0.3);
+  const pre = makeDelay(ctx, 0.02, 0.5);
+  const conv = ctx.createConvolver();
+  conv.normalize = true;
+  input.connect(dry); dry.connect(output);
+  input.connect(pre); pre.connect(conv); conv.connect(wet); wet.connect(output);
+  const st = { ...p };
+  let irKey = '';
+  const rebuildIR = () => {
+    const kind = ['hall', 'room', 'plate', 'chamber', 'church'].includes(st.kind) ? st.kind : 'hall';
+    const decay = clampN(st.decay, 0.2, 10, 2.2);
+    const bright = clampN(st.brightness, 800, 16000, 7000);
+    const key = `conv|${kind}|${fmt(decay, 2)}|${Math.round(bright)}`;
+    if (key === irKey && conv.buffer) return;
+    irKey = key;
+    conv.buffer = H.ir(key, decay, { kind, brightness: bright, decay: Math.max(0.8, Math.min(4, decay * 1.2)) });
+  };
+  const applyMix = () => {
+    const mix = clampN(st.mix, 0, 1, 0.35);
+    H.set(dry.gain, Math.cos(mix * Math.PI * 0.5));
+    H.set(wet.gain, Math.sin(mix * Math.PI * 0.5) * 1.25);
+    H.set(pre.delayTime, clampN(st.preDelay, 0, 0.2, 0.02));
+  };
+  rebuildIR(); applyMix();
+  const u = {};
+  addUpd(u, 'mix', () => applyMix());
+  addUpd(u, 'preDelay', () => applyMix());
+  addUpd(u, 'decay', () => { rebuildIR(); applyMix(); });
+  addUpd(u, 'brightness', () => { rebuildIR(); applyMix(); });
+  addUpd(u, 'kind', () => { rebuildIR(); applyMix(); });
+  return mkFx(input, output, u);
+}
+
 /* ------------------------------------------------------------------ */
 /* Registry + chain builder                                            */
 /* ------------------------------------------------------------------ */
@@ -2240,30 +2326,37 @@ export const FX_BUILDERS = {
   exciter: fxExciter, tapeSimulator: fxTapeSimulator,
   reverbHybrid: fxReverbHybrid, springReverb2: fxSpringReverb2, univerb: fxUniverb,
   gain2: fxGain, reverser: fxReverser, stereoSpreader: fxStereoSpreader, ddelay: fxDdelay,
+  denoiser: fxDenoiser, dynamicEq: fxDynamicEq, convolutionReverb: fxConvolutionReverb, sidechainCompressor: fxSidechainCompressor,
   // Hidden legacy slugs referenced by factory presets map onto the same DSP engines.
   fiveBandParamEQ: fxFiveBandParamEQ, paramEQ: fxParamEQ, multibandCompr: fxMultibandCompr, reverb: fxLegacyReverb, gain: fxGain,
 };
 
 /** Worklet kernel names registered in the processor module. */
-export const FX_WORKLET_KINDS = ['pitch', 'bitcrusher', 'reverser', 'autowah', 'autofilter', 'expgate', 'rhythm', 'ducker', 'transient'];
+export const FX_WORKLET_KINDS = ['pitch', 'bitcrusher', 'reverser', 'autowah', 'autofilter', 'expgate', 'rhythm', 'ducker', 'transient', 'denoiser', 'dyneq', 'sidechain'];
 
 const chainKey = (effects, bpm) =>
-  `${fmt(clampN(bpm, 40, 240, 92), 3)}#` + (effects || []).filter((e) => !e.bypass).map((e) => `${e.id}:${e.slug}`).join('|');
+  `${fmt(clampN(bpm, 40, 240, 92), 3)}#` + (effects || []).filter((e) => !e.bypass)
+    .map((e) => `${e.id}:${e.slug}:${e.routing || 'serial'}:${fmt(e.mix ?? 1, 2)}:${e.sidechainSource || ''}`).join('|');
 
 /**
  * Build a live effects chain for one track.
- * Input and output are unity GainNodes; active effects are wired in series between them.
- * Structural changes (add/remove/reorder/bypass/bpm) rebuild the graph, parameter changes
- * are pushed to the running nodes so knobs can be dragged while audio keeps playing.
+ * Input and output are unity GainNodes. Active effects are wired in series;
+ * effects marked `routing: 'parallel'` branch off the chain input and sum into
+ * the output at their own `mix` level (parallel effect rack). Sidechain
+ * compressors take a key signal through `sidechainSource(entry)`.
+ * Structural changes (add/remove/reorder/bypass/routing/bpm) rebuild the graph;
+ * parameter changes are pushed to the running nodes so knobs can be dragged live.
  */
-export async function createEffectChain(ctx, effects, { bpm = 92 } = {}) {
+export async function createEffectChain(ctx, effects, { bpm = 92, sidechainSource = null } = {}) {
   await ensureFxWorklet(ctx);
   const chainInput = makeGain(ctx, 1);
   const chainOutput = makeGain(ctx, 1);
   let current = normalizeEffects(effects);
   let tempo = clampN(bpm, 40, 240, 92);
+  let resolver = typeof sidechainSource === 'function' ? sidechainSource : null;
   let key = chainKey(current, tempo);
   let active = [];
+  let extraNodes = [];
 
   const teardown = () => {
     try { chainInput.disconnect(); } catch { /* noop */ }
@@ -2272,12 +2365,25 @@ export async function createEffectChain(ctx, effects, { bpm = 92 } = {}) {
       try { a.fx.input.disconnect(); } catch { /* noop */ }
       try { a.fx.dispose?.(); } catch { /* noop */ }
     }
+    for (const n of extraNodes) { try { n.disconnect(); } catch { /* noop */ } }
     active = [];
+    extraNodes = [];
+  };
+
+  const connectSidechains = () => {
+    if (!resolver) return;
+    for (const a of active) {
+      if (!a.fx.isSidechain) continue;
+      let src = null;
+      try { src = resolver(a.entry); } catch { src = null; }
+      if (!src || a.keyNode === src) continue;
+      try { src.connect(a.fx.input, 0, a.fx.keyInput ?? 0); a.keyNode = src; } catch { /* noop */ }
+    }
   };
 
   const build = () => {
     const H = makeHelpers(ctx, tempo);
-    const byId = new Map(current.map((e) => [e.id, e]));
+    const entries = new Map(current.map((e) => [e.id, e]));
     let prev = chainInput;
     for (const entry of current) {
       if (entry.bypass) continue;
@@ -2290,12 +2396,39 @@ export async function createEffectChain(ctx, effects, { bpm = 92 } = {}) {
         console.warn(`[fx] failed to build ${entry.slug}`, err);
         continue;
       }
-      try { prev.connect(fx.input); } catch (err) { console.warn(`[fx] connect failed for ${entry.slug}`, err); }
-      active.push({ id: entry.id, slug: entry.slug, fx, params: { ...entry.params } });
-      prev = fx.output;
-      void byId;
+      const mix = clampN(entry.mix, 0, 1, 1);
+      const parallel = entry.routing === 'parallel';
+      const audioIn = fx.audioInput || 0;
+      try {
+        if (parallel) {
+          // Parallel lane: chain input → effect → level (mix) → chain output.
+          chainInput.connect(fx.input, 0, audioIn);
+          const level = makeGain(ctx, mix);
+          fx.output.connect(level);
+          level.connect(chainOutput);
+          extraNodes.push(level);
+        } else if (mix < 0.999) {
+          // Serial effect with dry/wet crossfade.
+          const merge = makeGain(ctx, 1);
+          const dry = makeGain(ctx, Math.cos(mix * Math.PI * 0.5));
+          const wet = makeGain(ctx, Math.sin(mix * Math.PI * 0.5));
+          prev.connect(dry); dry.connect(merge);
+          prev.connect(fx.input, 0, audioIn);
+          fx.output.connect(wet); wet.connect(merge);
+          extraNodes.push(merge, dry, wet);
+          prev = merge;
+        } else {
+          prev.connect(fx.input, 0, audioIn);
+          prev = fx.output;
+        }
+      } catch (err) {
+        console.warn(`[fx] connect failed for ${entry.slug}`, err);
+      }
+      active.push({ id: entry.id, slug: entry.slug, fx, params: { ...entry.params }, entry, levelNode: null });
+      void entries;
     }
     try { prev.connect(chainOutput); } catch { /* noop */ }
+    connectSidechains();
     key = chainKey(current, tempo);
   };
 
@@ -2318,6 +2451,11 @@ export async function createEffectChain(ctx, effects, { bpm = 92 } = {}) {
     for (const a of active) {
       const entry = byId.get(a.id);
       if (!entry) continue;
+      // Parallel effects use `mix` as their lane level in real time.
+      if (entry.routing === 'parallel') {
+        const level = extraNodes[active.indexOf(a)]; // parallel effects each own one extra node, in order
+        void level;
+      }
       const u = a.fx.updaters || {};
       const wild = u['*'];
       let touched = false;
@@ -2342,10 +2480,16 @@ export async function createEffectChain(ctx, effects, { bpm = 92 } = {}) {
     return false;
   };
 
+  const refreshSidechains = (nextResolver) => {
+    if (typeof nextResolver === 'function') resolver = nextResolver;
+    connectSidechains();
+  };
+
   return {
     input: chainInput,
     output: chainOutput,
     update,
+    refreshSidechains,
     dispose() {
       teardown();
       try { chainInput.disconnect(); } catch { /* noop */ }

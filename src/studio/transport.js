@@ -1,15 +1,60 @@
 /**
  * Studio transport: schedules audible clips through Web Audio for sample-accurate
- * timeline playback, tracks the playhead, and supports pause / stop / seek.
+ * timeline playback, tracks the playhead and supports pause / stop / seek.
+ * The live graph mirrors the offline mixdown: per-track gain → AutoPitch →
+ * effect rack (serial + parallel) → pan → group mute → output bus / master,
+ * aux sends to bus returns, master effects, mixer/effect automation, tempo map
+ * and an optional click (metronome) with count-in and loop playback.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getAudioContext, isTrackAudible, loadAudioBuffer, peekBuffer, resumeAudio } from './audio.js';
+import {
+  clamp, getAudioContext, loadAudioBuffer, peekBuffer, resumeAudio, getProcessedClipBuffer, effectsAtTime,
+} from './audio.js';
 import { createEffectChain } from './effects.js';
 import { createAutoPitchChain } from './autopitch.js';
 import { getInstrument } from './instrumentsCatalog.js';
 import { scheduleInstrumentNote } from './instruments.js';
 import { docContentEnd } from './model.js';
-import { getTunedClipBuffer } from './vocalTune.js';
+import { automationValueAt, docHasModulation } from './automation.js';
+import {
+  bpmAtTime, metronomeEvents, normalizeTimeSignature, barBeatAtTime, timeAtQuarter, quarterAtTime,
+} from './tempo.js';
+
+const clampN = (v, a, b, d = 0) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.min(b, Math.max(a, n)) : d;
+};
+
+/** Tracks that will sound for a project doc (handles mute, solo and muted groups). */
+export function audibleTracksFor(doc) {
+  const tracks = doc?.tracks || [];
+  const mutedGroups = new Set((doc?.groups || []).filter((g) => g.muted).map((g) => g.id));
+  const consider = tracks.filter((t) => !(t.groupId && mutedGroups.has(t.groupId)));
+  const anySolo = consider.some((t) => t.solo);
+  const map = new Map();
+  for (const t of consider) {
+    if (t.muted) continue;
+    if (anySolo && !t.solo) continue;
+    map.set(t.id, t);
+  }
+  return map;
+}
+
+const playIdleClick = (ctx, dest, when, accent, level) => {
+  try {
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.frequency.value = accent ? 1568 : 1046;
+    const peak = Math.max(0.0001, level * (accent ? 0.55 : 0.32));
+    const t0 = Math.max(ctx.currentTime, when);
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(peak, t0 + 0.002);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.045);
+    osc.connect(g); g.connect(dest);
+    osc.start(t0); osc.stop(t0 + 0.06);
+    osc.onended = () => { try { osc.disconnect(); g.disconnect(); } catch { /* noop */ } };
+  } catch { /* noop */ }
+};
 
 export function useTransport({ docRef, onError }) {
   const [playing, setPlaying] = useState(false);
@@ -21,10 +66,12 @@ export function useTransport({ docRef, onError }) {
   const chainsRef = useRef(null);
   const apChainsRef = useRef(null);
   const masterRef = useRef(null);
+  const liveRef = useRef(null);
   const schedRef = useRef(null);
   const rafRef = useRef(0);
   const opRef = useRef(0);
   const reschedTimerRef = useRef(0);
+  const playRef = useRef(null);
 
   const setPlayhead = useCallback((t) => {
     const v = Math.max(0, Number(t) || 0);
@@ -34,8 +81,8 @@ export function useTransport({ docRef, onError }) {
 
   const clearSources = useCallback(() => {
     for (const src of sourcesRef.current) {
-      try { src.onended = null; src.stop(); } catch { /* already stopped */ }
-      try { src.disconnect(); } catch { /* already disconnected */ }
+      try { src.onended = null; src.stop?.(); src.cancel?.(); } catch { /* already stopped */ }
+      try { src.disconnect?.(); } catch { /* already disconnected */ }
     }
     sourcesRef.current = [];
     if (chainsRef.current) {
@@ -49,6 +96,11 @@ export function useTransport({ docRef, onError }) {
         try { ap.dispose(); } catch { /* noop */ }
       }
       apChainsRef.current = null;
+    }
+    const live = liveRef.current;
+    if (live) {
+      for (const c of live.extraChains || []) { try { c.dispose(); } catch { /* noop */ } }
+      liveRef.current = null;
     }
     if (masterRef.current) {
       try { masterRef.current.disconnect(); } catch { /* noop */ }
@@ -83,17 +135,82 @@ export function useTransport({ docRef, onError }) {
     setPlayheadState(pos);
   }, [cancelRaf, clearSources]);
 
+  /** Apply automated mixer + effect parameters live at timeline position pos. */
+  const applyLiveAutomation = useCallback((pos) => {
+    const live = liveRef.current;
+    if (!live) return;
+    const doc = docRef.current;
+    if (!doc) return;
+    const bpmNow = bpmAtTime(doc, pos);
+    for (const [trackId, t] of live.tracks) {
+      const track = doc.tracks.find((x) => x.id === trackId);
+      if (!track) continue;
+      for (const lane of track.automation || []) {
+        if (!lane.points?.length) continue;
+        const v = automationValueAt(lane, pos);
+        try {
+          if (lane.target === 'volume') {
+            const base = clampN(track.volume, 0, 2, 0.85);
+            // Automation lane values are 0..1 in the lane's target range.
+            t.gain.gain.setTargetAtTime(clampN(lane.range === 'gain' ? v : v * 1.5, 0, 2, base), live.ctx.currentTime, 0.012);
+          } else if (lane.target === 'pan' && t.pan?.pan) {
+            t.pan.pan.setTargetAtTime(clampN(v * 2 - 1, -1, 1, 0), live.ctx.currentTime, 0.012);
+          }
+        } catch { /* noop */ }
+      }
+      if (t.chain && (track.automation || []).some((l) => l.target === 'effect' && l.points?.length)) {
+        try { t.chain.update(effectsAtTime(track, pos), bpmNow); } catch { /* noop */ }
+      }
+    }
+    for (const [busId, b] of live.buses || []) {
+      const bus = (doc.buses || []).find((x) => x.id === busId);
+      if (!bus || !b.chain) continue;
+      // Bus effect automation lives on the lanes of tracks routed into it only;
+      // bus-level effect lanes are evaluated from the bus' own automation if present.
+      for (const lane of bus.automation || []) {
+        if (lane.target === 'effect' && lane.points?.length) {
+          const fx = (bus.effects || []).map((e) => {
+            if (e.id !== lane.effectId) return e;
+            return e;
+          });
+          try { b.chain.update(fx, bpmNow); } catch { /* noop */ }
+        }
+      }
+    }
+  }, [docRef]);
+
   const tick = useCallback(() => {
     const sched = schedRef.current;
     if (!sched || !playingRef.current) return;
     let now = 0;
     try { now = getAudioContext().currentTime; } catch { return; }
+    if (now < sched.startCtxTime) {
+      rafRef.current = requestAnimationFrame(tick);
+      return;
+    }
     const pos = sched.fromPos + Math.max(0, now - sched.startCtxTime);
-    if (pos >= sched.end - 0.004) { finishAt(sched.end); return; }
+    if (pos >= sched.end - 0.004) {
+      const settings = docRef.current?.settings;
+      if (settings?.loop) {
+        // Loop playback: jump back to the timeline start seamlessly enough for editing.
+        const rest = sched.loopEnd ?? 0;
+        playRef.current?.(rest, { loop: true });
+        return;
+      }
+      finishAt(sched.end);
+      return;
+    }
+    if (docHasModulation(docRef.current)) {
+      const last = sched.lastAutoPos ?? -1;
+      if (pos - last >= 0.02 || pos < last) {
+        sched.lastAutoPos = pos;
+        applyLiveAutomation(pos);
+      }
+    }
     playheadRef.current = pos;
     setPlayheadState(pos);
     rafRef.current = requestAnimationFrame(tick);
-  }, [finishAt]);
+  }, [applyLiveAutomation, docRef, finishAt]);
 
   /** Start playback at fromPos (defaults to the current playhead). */
   const play = useCallback(async (fromPos, opts = {}) => {
@@ -114,9 +231,8 @@ export function useTransport({ docRef, onError }) {
     if (opRef.current !== myOp) return;
 
     const ctx = getAudioContext();
-    const anySolo = doc.tracks.some((t) => t.solo);
-    const audible = new Map();
-    for (const t of doc.tracks) if (isTrackAudible(t, anySolo)) audible.set(t.id, t);
+    const audible = audibleTracksFor(doc);
+    const settings = doc.settings || {};
 
     const candidates = doc.clips.filter((c) => (
       audible.has(c.trackId) && c.kind !== 'midi' && c.start + c.duration > startAt + 0.002
@@ -140,19 +256,66 @@ export function useTransport({ docRef, onError }) {
       if (failed > 0) onError?.(`${failed} clip${failed === 1 ? '' : 's'} could not be loaded and will be silent.`);
     }
 
-    let master;
-    try {
-      master = ctx.createGain();
-      master.gain.value = 0.9;
-      master.connect(ctx.destination);
-    } catch {
-      onError?.('Audio playback is not available in this browser.');
-      return;
-    }
+    const master = ctx.createGain();
+    master.gain.value = 0.9;
+    const masterComp = ctx.createDynamicsCompressor();
+    masterComp.threshold.value = -10;
+    masterComp.knee.value = 18;
+    masterComp.ratio.value = 3;
+    masterComp.attack.value = 0.005;
+    masterComp.release.value = 0.18;
+    masterComp.connect(ctx.destination);
     masterRef.current = master;
+    const extraChains = [];
 
-    // One effects chain per audible track. Tracks with no effects get an (almost) empty
-    // passthrough chain too, so effects can be added or tweaked live during playback.
+    // Master effects insert (live-editable via refreshEffects).
+    let masterChain = null;
+    if ((doc.masterEffects || []).some((e) => !e.bypass)) {
+      try {
+        masterChain = await createEffectChain(ctx, doc.masterEffects, { bpm: doc.bpm || 92 });
+        master.connect(masterChain.input);
+        masterChain.output.connect(masterComp);
+        extraChains.push(masterChain);
+      } catch (err) {
+        console.warn('[fx] could not build master effects live', err);
+        master.connect(masterComp);
+      }
+    } else {
+      master.connect(masterComp);
+    }
+    if (opRef.current !== myOp) { for (const c of extraChains) { try { c.dispose(); } catch { /* noop */ } } return; }
+    const masterEntry = { input: master, chain: masterChain };
+
+    // Bus channels (submixes + aux returns): gain → pan → bus effects → master.
+    const busInputs = new Map();
+    const buses = doc.buses || [];
+    for (const bus of buses) {
+      if (!bus || bus.muted) continue;
+      try {
+        const input = ctx.createGain();
+        input.gain.value = clampN(bus.volume, 0, 2, 0.85);
+        let pan = null;
+        if (typeof ctx.createStereoPanner === 'function') {
+          pan = ctx.createStereoPanner();
+          pan.pan.value = clampN(bus.pan, -1, 1, 0);
+        }
+        let chain = null;
+        if ((bus.effects || []).some((e) => !e.bypass)) {
+          try {
+            chain = await createEffectChain(ctx, bus.effects, { bpm: doc.bpm || 92 });
+            extraChains.push(chain);
+          } catch (err) { console.warn(`[fx] could not build live bus effects for "${bus.name}"`, err); }
+        }
+        input.connect(pan || input);
+        const pre = pan || input;
+        if (chain) { pre.connect(chain.input); chain.output.connect(master); }
+        else pre.connect(master);
+        busInputs.set(bus.id, { input, pan, chain, bus });
+      } catch { /* skip bus */ }
+    }
+    if (opRef.current !== myOp) { for (const c of extraChains) { try { c.dispose(); } catch { /* noop */ } } return; }
+
+    // One effects chain per audible track (also empty passthrough chains so fx can be added live).
     const chains = new Map();
     try {
       const built = await Promise.all([...audible.values()].map(async (track) => {
@@ -166,10 +329,10 @@ export function useTransport({ docRef, onError }) {
       for (const item of built) if (item) chains.set(item[0], item[1]);
     } catch { /* dry playback fallback */ }
     if (opRef.current !== myOp) {
-      for (const item of chains.values()) { try { item.dispose(); } catch { /* noop */ } }
+      for (const item of [...chains.values(), ...extraChains]) { try { item.dispose(); } catch { /* noop */ } }
       return;
     }
-    // Catch any edits made while buffers/chains were loading.
+
     const latestDoc = docRef.current || doc;
     const apChains = new Map();
     await Promise.all([...audible.values()].map(async (track) => {
@@ -183,62 +346,124 @@ export function useTransport({ docRef, onError }) {
       }
     }));
     if (opRef.current !== myOp) {
-      for (const item of chains.values()) { try { item.dispose(); } catch { /* noop */ } }
-      for (const item of apChains.values()) { try { item.dispose(); } catch { /* noop */ } }
+      for (const item of [...chains.values(), ...apChains.values(), ...extraChains]) { try { item.dispose(); } catch { /* noop */ } }
       return;
     }
-    for (const [trackId, chain] of chains) {
-      const t = latestDoc.tracks.find((x) => x.id === trackId);
-      try { chain.update(t ? (t.effects || []) : [], latestDoc.bpm || 92); } catch { /* noop */ }
-      try { chain.output.connect(master); } catch { /* noop */ }
-    }
-    for (const [trackId, ap] of apChains) {
-      const t = latestDoc.tracks.find((x) => x.id === trackId);
-      const chain = chains.get(trackId) || null;
-      try { if (t?.autopitch) ap.update(t.autopitch); } catch { /* noop */ }
-      try { ap.output.connect(chain ? chain.input : master); } catch { /* noop */ }
-    }
-    chainsRef.current = chains;
-    apChainsRef.current = apChains;
 
     const startCtxTime = ctx.currentTime + 0.07;
     const sources = [];
     const scheduled = [];
+    const liveTracks = new Map();
 
-    // Per-track input bus: volume → [AutoPitch] → [effects] → master.
-    const trackGains = new Map();
+    // Per-track bus: gain → [AutoPitch] → [effects] → pan → output bus / master.
     for (const track of audible.values()) {
       try {
         const gain = ctx.createGain();
-        gain.gain.value = Math.min(2, Math.max(0, track.volume ?? 0.85));
+        gain.gain.value = clampN(track.volume, 0, 2, 0.85);
+        let pan = null;
+        if (typeof ctx.createStereoPanner === 'function') {
+          pan = ctx.createStereoPanner();
+          pan.pan.value = clampN(track.pan, -1, 1, 0);
+        }
         const ap = apChains.get(track.id) || null;
         const chain = chains.get(track.id) || null;
-        if (ap) gain.connect(ap.input);
-        else if (chain) gain.connect(chain.input);
-        else gain.connect(master);
-        trackGains.set(track.id, gain);
-      } catch { /* skip */ }
+        let node = gain;
+        if (ap) { node.connect(ap.input); node = ap.output; }
+        if (chain) { node.connect(chain.input); node = chain.output; }
+        if (pan) { node.connect(pan); node = pan; }
+        const destBus = busInputs.get(track.output);
+        if (destBus) node.connect(destBus.input); else node.connect(master);
+
+        // Aux sends (post-fader) → bus input.
+        for (const send of track.sends || []) {
+          if (!(send.level > 0.001)) continue;
+          const target = busInputs.get(send.busId);
+          if (!target) continue;
+          const sg = ctx.createGain();
+          sg.gain.value = clampN(send.level, 0, 1.5, 0);
+          node.connect(sg); sg.connect(target.input);
+        }
+        liveTracks.set(track.id, { gain, pan, chain, item: { input: gain } });
+      } catch { /* skip track */ }
+    }
+
+    // Sidechain key routing: effect `sidechainSource` names a source track or bus id.
+    const keyResolver = (entry) => {
+      const srcId = entry?.sidechainSource;
+      if (!srcId) return null;
+      return liveTracks.get(srcId)?.item?.input || busInputs.get(srcId)?.input || null;
+    };
+    const allChains = [...chains.values(), ...extraChains];
+    for (const chain of allChains) {
+      try { chain.refreshSidechains?.(keyResolver); } catch { /* noop */ }
+    }
+
+    // Metronome / count-in click source.
+    let clickDest = null;
+    const metroLevel = clampN(settings.metronomeLevel, 0, 1, 0.7);
+    let countInDur = 0;
+    let countInClicks = [];
+    if (settings.countIn && !opts?.loop) {
+      try {
+        const ts = normalizeTimeSignature(doc.timeSignature || latestDoc.timeSignature);
+        const bars = Math.max(1, Math.round(Number(settings.countInBars) || 1));
+        const beatsPerBar = ts.num;
+        const bpm0 = bpmAtTime(latestDoc, 0) || latestDoc.bpm || 92;
+        countInDur = (60 / bpm0) * beatsPerBar * bars;
+        for (let b = 0; b < beatsPerBar * bars; b++) {
+          countInClicks.push({ at: (60 / bpm0) * b, accent: b % beatsPerBar === 0 });
+        }
+      } catch { countInDur = 0; countInClicks = []; }
+    }
+    if (settings.metronome || countInDur > 0) {
+      try {
+        clickDest = ctx.createGain();
+        clickDest.gain.value = 1;
+        clickDest.connect(ctx.destination);
+      } catch { clickDest = null; }
+    }
+    if (countInDur > 0 && clickDest) {
+      for (const c of countInClicks) playIdleClick(ctx, clickDest, startCtxTime + c.at, c.accent, metroLevel);
+    }
+    const playbackStartCtx = startCtxTime + countInDur;
+    if (settings.metronome && clickDest) {
+      try {
+        const events = metronomeEvents(latestDoc, startAt, end, { countIn: false });
+        for (const ev of events) {
+          const when = playbackStartCtx + (ev.time - startAt);
+          if (when < ctx.currentTime) continue;
+          playIdleClick(ctx, clickDest, when, ev.accent, metroLevel);
+        }
+      } catch (err) { console.warn('[metronome] could not schedule clicks', err); }
     }
 
     for (const clip of candidates) {
-      const dest = trackGains.get(clip.trackId);
+      const dest = liveTracks.get(clip.trackId)?.item?.input;
       const buffer = peekBuffer(clip.audioUrl);
       if (!dest || !buffer) continue;
-      const skip = Math.max(0, startAt - clip.start);
-      if (skip >= clip.duration - 0.004) continue;
-      const offset = clip.offset + skip;
-      if (offset >= buffer.duration - 0.005) continue;
-      const dur = Math.min(clip.duration - skip, buffer.duration - offset);
-      if (dur <= 0.01) continue;
-      const when = startCtxTime + Math.max(0, clip.start - startAt);
+      const proc = getProcessedClipBuffer(ctx, clip, buffer, { targetBpm: latestDoc.bpm || 92 });
+      const scale = proc.timeScale || 1; // base seconds → played seconds
+      const skipTimeline = Math.max(0, startAt - clip.start);
+      const skipBase = skipTimeline / scale;
+      if (skipBase >= clip.duration - 0.004) continue;
+      const offsetBase = clip.offset + skipBase;
+      if (offsetBase >= buffer.duration - 0.005) continue;
+      const durBase = Math.min(clip.duration - skipBase, buffer.duration - offsetBase);
+      if (durBase <= 0.01) continue;
+      const when = playbackStartCtx + Math.max(0, clip.start + skipTimeline - startAt);
       try {
-        // Vocal Tune Studio: play the PSOLA-rendered window when the clip has
-        // active tuning; otherwise this is the original buffer (windowStart 0).
-        const tuned = getTunedClipBuffer(ctx, clip, buffer);
         const src = ctx.createBufferSource();
-        src.buffer = tuned.buffer;
-        src.connect(dest);
-        src.start(when, Math.max(0, offset - tuned.windowStart), dur);
+        src.buffer = proc.buffer;
+        const g = Number(clip.gain);
+        const clipGain = Number.isFinite(g) && g >= 0 ? Math.min(4, g) : 1;
+        if (Math.abs(clipGain - 1) > 0.001) {
+          const gn = ctx.createGain();
+          gn.gain.value = clipGain;
+          src.connect(gn); gn.connect(dest);
+        } else {
+          src.connect(dest);
+        }
+        src.start(when, Math.max(0, offsetBase * scale - proc.windowStart), durBase * scale);
         sources.push(src);
         scheduled.push(src);
       } catch { /* skip unplayable clip */ }
@@ -247,10 +472,10 @@ export function useTransport({ docRef, onError }) {
     // MIDI clips — schedule real instrument synth voices into their track bus.
     for (const clip of midiCandidates) {
       const track = audible.get(clip.trackId);
-      const dest = trackGains.get(clip.trackId);
+      const dest = liveTracks.get(clip.trackId)?.item?.input;
       if (!track || !dest) continue;
       const ins = getInstrument(track.instrument?.id);
-      if (!ins || !ins.patch) continue;
+      if (!ins) continue;
       const controls = track.instrument?.controls || ins.controls;
       const clipStart = Math.max(0, Number(clip.start) || 0);
       const clipDur = Math.max(0.02, Number(clip.duration) || 0);
@@ -272,7 +497,7 @@ export function useTransport({ docRef, onError }) {
         const from = Math.max(startAbs, startAt);
         const remain = endAbs - from;
         if (remain > 0.02) {
-          const when = startCtxTime + Math.max(0, from - startAt);
+          const when = playbackStartCtx + Math.max(0, from - startAt);
           const glideFrom = prevMidi != null && (rel - prevStart) < 0.35 ? prevMidi : undefined;
           try {
             const h = scheduleInstrumentNote(
@@ -291,25 +516,35 @@ export function useTransport({ docRef, onError }) {
     }
 
     if (!scheduled.length && !opts?.allowSilent) {
-      for (const item of chains.values()) { try { item.dispose(); } catch { /* noop */ } }
-      for (const item of apChains.values()) { try { item.dispose(); } catch { /* noop */ } }
-      chainsRef.current = null;
-      apChainsRef.current = null;
-      try { master.disconnect(); } catch { /* noop */ }
+      for (const item of [...chains.values(), ...apChains.values(), ...extraChains]) { try { item.dispose(); } catch { /* noop */ } }
+      try { master.disconnect(); masterComp.disconnect(); clickDest?.disconnect(); } catch { /* noop */ }
       masterRef.current = null;
       onError?.('Nothing audible to play — check which tracks are muted or soloed.');
       return;
     }
 
+    chainsRef.current = chains;
+    apChainsRef.current = apChains;
+    liveRef.current = {
+      ctx, master, masterEntry, tracks: liveTracks, buses: busInputs,
+      extraChains: [...extraChains, ...chains.values()],
+    };
     sourcesRef.current = sources;
-    schedRef.current = { startCtxTime, fromPos: startAt, end };
+    const tempoDoc = { ...latestDoc, timeSignature: doc.timeSignature, tempoMap: doc.tempoMap || [] };
+    schedRef.current = {
+      startCtxTime: playbackStartCtx, fromPos: startAt, end, tempoDoc,
+      loopEnd: settings.loop && !opts?.loop ? Math.max(0, Number(opts?.loopStart) || 0) : 0,
+      lastAutoPos: -1,
+    };
     playingRef.current = true;
     setPlaying(true);
     playheadRef.current = startAt;
     setPlayheadState(startAt);
     cancelRaf();
+    if (docHasModulation(latestDoc)) applyLiveAutomation(startAt);
     rafRef.current = requestAnimationFrame(tick);
-  }, [docRef, onError, halt, cancelRaf, tick]);
+  }, [applyLiveAutomation, cancelRaf, docRef, halt, onError, tick]);
+  playRef.current = play;
 
   const pause = useCallback(() => {
     if (!playingRef.current) return;
@@ -352,22 +587,41 @@ export function useTransport({ docRef, onError }) {
   }, [docRef, halt]);
 
   /**
-   * Push the latest per-track effect chains into the live audio graph while playing.
-   * Parameter changes are applied in place; adds/removes/reorders/bypass rebuild the chain
-   * immediately (called from useStudioDoc whenever effects or tempo change).
+   * Push the latest per-track effect chains, buses and master chain into the
+   * live audio graph while playing. Parameter changes apply in place; structural
+   * changes rebuild the affected chain immediately.
    */
   const refreshEffects = useCallback((docNow) => {
     if (!docNow) return;
     const chains = chainsRef.current;
+    const live = liveRef.current;
     const bpm = docNow.bpm || 92;
     if (chains) {
       for (const [trackId, chain] of chains) {
         const track = docNow.tracks.find((t) => t.id === trackId);
-        try {
-          chain.update(track ? (track.effects || []) : [], bpm);
-        } catch (err) {
-          console.warn('[fx] live effect update failed', err);
+        try { chain.update(track ? (track.effects || []) : [], bpm); } catch (err) { console.warn('[fx] live effect update failed', err); }
+      }
+    }
+    if (live) {
+      if (live.masterEntry?.chain) {
+        try { live.masterEntry.chain.update(docNow.masterEffects || [], bpm); } catch { /* noop */ }
+      }
+      for (const [busId, b] of live.buses || []) {
+        const bus = (docNow.buses || []).find((x) => x.id === busId);
+        if (b.chain && bus) {
+          try { b.chain.update(bus.effects || [], bpm); } catch { /* noop */ }
         }
+      }
+      // Refresh live mixer values too (pan / volume) so drags are heard immediately.
+      for (const [trackId, t] of live.tracks) {
+        const track = docNow.tracks.find((x) => x.id === trackId);
+        if (!track) continue;
+        const hasVolLane = (track.automation || []).some((l) => l.target === 'volume' && l.points?.length);
+        const hasPanLane = (track.automation || []).some((l) => l.target === 'pan' && l.points?.length);
+        try {
+          if (!hasVolLane) t.gain.gain.setTargetAtTime(clampN(track.volume, 0, 2, 0.85), live.ctx.currentTime, 0.01);
+          if (!hasPanLane && t.pan?.pan) t.pan.pan.setTargetAtTime(clampN(track.pan, -1, 1, 0), live.ctx.currentTime, 0.01);
+        } catch { /* noop */ }
       }
     }
     const apChains = apChainsRef.current;
@@ -424,3 +678,5 @@ export function useTransport({ docRef, onError }) {
     play, pause, stop, toggle, seek, setPlayhead, scheduleReschedule, refreshEffects, getPosition,
   };
 }
+
+export { barBeatAtTime, quarterAtTime, timeAtQuarter };

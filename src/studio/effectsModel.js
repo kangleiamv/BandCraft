@@ -71,11 +71,15 @@ export function normalizeEffectEntry(raw, usedIds = new Set()) {
     do { id = effectIds(); } while (usedIds.has(id));
   }
   usedIds.add(id);
+  const mixNum = Number(raw.mix);
   return {
     id,
     slug,
     bypass: raw.bypass === true,
     params: normalizeEffectParams(slug, raw.params),
+    routing: raw.routing === 'parallel' ? 'parallel' : 'serial',
+    mix: Number.isFinite(mixNum) ? Math.round(Math.min(1, Math.max(0, mixNum)) * 100) / 100 : 1,
+    sidechainSource: typeof raw.sidechainSource === 'string' && raw.sidechainSource ? raw.sidechainSource.slice(0, 80) : null,
   };
 }
 
@@ -93,11 +97,15 @@ export function normalizeEffects(rawList) {
 
 export function makeEffect(slug, overrides = {}) {
   if (!EFFECTS[slug]) return null;
+  const mixNum = Number(overrides.mix);
   return {
     id: overrides.id || effectIds(),
     slug,
     bypass: Boolean(overrides.bypass),
     params: normalizeEffectParams(slug, overrides.params),
+    routing: overrides.routing === 'parallel' ? 'parallel' : 'serial',
+    mix: Number.isFinite(mixNum) ? Math.round(Math.min(1, Math.max(0, mixNum)) * 100) / 100 : 1,
+    sidechainSource: typeof overrides.sidechainSource === 'string' && overrides.sidechainSource ? overrides.sidechainSource.slice(0, 80) : null,
   };
 }
 
@@ -201,6 +209,23 @@ export function formatParamValue(def, value) {
   let text = v.toFixed(decimals);
   if (text === '-0' || text === '-0.0' || text === '-0.00') text = text.slice(1);
   return `${text}${unit ? ` ${unit}` : ''}`;
+}
+
+/** Map a 0..1 automation value to a real float parameter value (null for discrete params). */
+export function normToParamValue(slug, paramSlug, norm) {
+  const d = paramDef(slug, paramSlug);
+  if (!d || d.kind !== 'float') return null;
+  const t = Math.min(1, Math.max(0, Number(norm) || 0));
+  return d.min + (d.max - d.min) * t;
+}
+
+/** Map a real float parameter value back to 0..1 automation space. */
+export function paramValueToNorm(slug, paramSlug, value) {
+  const d = paramDef(slug, paramSlug);
+  if (!d || d.kind !== 'float') return 0;
+  const span = d.max - d.min;
+  if (!(span > 0)) return 0;
+  return Math.min(1, Math.max(0, (Number(value) - d.min) / span));
 }
 
 export { MAX_EFFECTS_PER_TRACK };

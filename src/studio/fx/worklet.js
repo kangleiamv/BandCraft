@@ -33,6 +33,9 @@ class BLFxProcessor extends AudioWorkletProcessor {
     else if (this.kind === 'rhythm') this.initRhythm();
     else if (this.kind === 'ducker') this.initDuck();
     else if (this.kind === 'transient') this.initTransient();
+    else if (this.kind === 'denoiser') this.initDenoise();
+    else if (this.kind === 'dyneq') this.initDynEq();
+    else if (this.kind === 'sidechain') this.initSidechain();
   }
 
   onParams(prev) {
@@ -447,6 +450,125 @@ class BLFxProcessor extends AudioWorkletProcessor {
     }
   }
 
+
+  /* --------------------------------- Denoiser --------------------------------- */
+  initDenoise() {
+    this.dnEnv = 0; this.dnG = 1;
+  }
+  processDenoise(ins, outs) {
+    const L = ins[0], R = ins[1] || ins[0];
+    const oL = outs[0], oR = outs[1];
+    const n = oL.length, p = this.p, sr = this.sr;
+    const amt = Math.max(0, Math.min(1, Number(p.amount) || 0));
+    const thr = Math.max(1e-5, Number(p.threshold) || 0.008);
+    const rel = Math.max(0.02, Number(p.release) || 0.12);
+    const mix = Math.max(0, Math.min(1, Number(p.mix)));
+    const atk = 1 - Math.exp(-1 / (0.002 * sr));
+    const rl = 1 - Math.exp(-1 / (rel * sr));
+    let env = this.dnEnv, g = this.dnG;
+    for (let i = 0; i < n; i++) {
+      const l = L[i] || 0, r = R[i] || 0;
+      const pk = Math.max(Math.abs(l), Math.abs(r));
+      env += (pk - env) * (pk > env ? atk : rl);
+      // Soft downward expander: attenuate below the noise threshold.
+      const x = Math.max(0, Math.min(1, (env - thr * 0.35) / (thr * 0.65)));
+      const open = x * x * (3 - 2 * x);
+      const target = 1 - amt * 0.96 * (1 - open);
+      g += (target - g) * 0.02;
+      const gg = 1 - (1 - g) * mix;
+      oL[i] = (l * gg) || 0; oR[i] = (r * gg) || 0;
+    }
+    this.dnEnv = env; this.dnG = g;
+  }
+
+  /* -------------------------------- Dynamic EQ -------------------------------- */
+  initDynEq() {
+    this.de = [
+      { z1: 0, z2: 0, bz1: 0, bz2: 0, env: 0, menv: 0, pz1: 0, pz2: 0 },
+      { z1: 0, z2: 0, bz1: 0, bz2: 0, env: 0, menv: 0, pz1: 0, pz2: 0 },
+    ];
+    this.deGainDb = 0;
+  }
+  processDynEq(ins, outs) {
+    const L = ins[0], R = ins[1] || ins[0];
+    const oL = outs[0], oR = outs[1];
+    const n = oL.length, p = this.p, sr = this.sr;
+    const freq = Math.max(40, Math.min(sr * 0.45, Number(p.frequency) || 3200));
+    const q = Math.max(0.2, Math.min(10, Number(p.q) || 1));
+    const gainDb = Math.max(-18, Math.min(18, Number(p.gain) || 0));
+    const thrDb = Math.max(-70, Math.min(0, Number(p.threshold) || -28));
+    const mix = Math.max(0, Math.min(1, Number(p.mix)));
+    const w0 = (2 * Math.PI * freq) / sr;
+    const cw = Math.cos(w0), sw = Math.sin(w0);
+    const alpha = sw / (2 * q);
+    // Constant-peak-gain band-pass for level detection.
+    const bpA0 = 1 + alpha;
+    const bpB0 = alpha / bpA0, bpB2 = -alpha / bpA0, bpA1 = (-2 * cw) / bpA0, bpA2 = (1 - alpha) / bpA0;
+    // Band level → dynamic bell gain (block-rate update, smooth).
+    const mEnv = Math.max(this.de[0].menv, this.de[1].menv);
+    const envDb = 20 * Math.log10(mEnv + 1e-8);
+    const over = Math.max(0, Math.min(1, (envDb - thrDb) / 10));
+    const targetDb = gainDb * (over * over * (3 - 2 * over));
+    this.deGainDb += (targetDb - this.deGainDb) * 0.35;
+    const A = Math.pow(10, this.deGainDb / 40);
+    const pa0 = 1 + alpha / A;
+    const pc0 = (1 + alpha * A) / pa0, pc1 = (-2 * cw) / pa0, pc2 = (1 - alpha * A) / pa0;
+    const pd1 = (-2 * cw) / pa0, pd2 = (1 - alpha / A) / pa0;
+    const atk = 1 - Math.exp(-1 / (0.004 * sr));
+    const rel = 1 - Math.exp(-1 / (0.1 * sr));
+    for (let c = 0; c < 2; c++) {
+      const s = this.de[c];
+      const x = c === 0 ? L : R, o = c === 0 ? oL : oR;
+      for (let i = 0; i < n; i++) {
+        const xi = x[i] || 0;
+        // Band-pass level detector.
+        const by = bpB0 * xi + s.bz1;
+        s.bz1 = -bpB2 * s.bz2 + s.bz2 - bpA1 * by;
+        s.bz2 = -bpA2 * by;
+        const mag = Math.abs(by);
+        s.env += (mag - s.env) * (mag > s.env ? atk : rel);
+        s.menv += (s.env - s.menv) * 0.002;
+        // Dynamic peaking filter.
+        const py = pc0 * xi + s.pz1;
+        s.pz1 = pc1 * xi - pd1 * py + s.pz2;
+        s.pz2 = pc2 * xi - pd2 * py;
+        o[i] = xi + (py - xi) * mix;
+      }
+    }
+  }
+
+  /* ----------------------------- Sidechain compressor ----------------------------- */
+  initSidechain() {
+    this.scEnv = 0;
+  }
+  processSidechain(inputs, outs) {
+    const key = inputs[0] || [];
+    const audio = inputs[1] || [];
+    const oL = outs[0], oR = outs[1];
+    const n = oL.length, p = this.p, sr = this.sr;
+    const aL = audio[0] || new Float32Array(n), aR = audio[1] || aL;
+    const kL = (key.length ? key[0] : aL) || new Float32Array(n), kR = (key.length ? (key[1] || key[0]) : aR) || kL;
+    const thr = Math.max(-70, Math.min(0, Number(p.threshold) || -24));
+    const ratio = Math.max(1, Number(p.ratio) || 4);
+    const atk = 1 - Math.exp(-1 / (Math.max(0.0005, Number(p.attack) || 0.01) * sr));
+    const rel = 1 - Math.exp(-1 / (Math.max(0.01, Number(p.release) || 0.15) * sr));
+    const makeup = Math.pow(10, Math.max(-24, Math.min(24, Number(p.makeup) || 0)) / 20);
+    const mix = Math.max(0, Math.min(1, Number(p.mix)));
+    let env = this.scEnv;
+    for (let i = 0; i < n; i++) {
+      const pk = Math.max(Math.abs(kL[i] || 0), Math.abs(kR[i] || 0));
+      env += (pk - env) * (pk > env ? atk : rel);
+      const envDb = 20 * Math.log10(env + 1e-8);
+      const over = Math.max(0, envDb - thr);
+      const gr = Math.pow(10, (-over * (1 - 1 / ratio) + Math.max(-24, Math.min(24, Number(p.makeup) || 0))) / 20);
+      void makeup;
+      const l = aL[i] || 0, r = aR[i] || 0;
+      oL[i] = l * (1 - mix) + l * gr * mix;
+      oR[i] = r * (1 - mix) + r * gr * mix;
+    }
+    this.scEnv = env;
+  }
+
   /* ------------------------------------ Dispatch ------------------------------------ */
   process(inputs, outputs) {
     const out = outputs[0];
@@ -468,6 +590,9 @@ class BLFxProcessor extends AudioWorkletProcessor {
       const ins2 = [inputs[0] || [], inputs[1] || []];
       this.processDuck(ins2, outs);
     } else if (this.kind === 'transient') this.processTransient(stereoIns, outs);
+    else if (this.kind === 'denoiser') this.processDenoise(stereoIns, outs);
+    else if (this.kind === 'dyneq') this.processDynEq(stereoIns, outs);
+    else if (this.kind === 'sidechain') this.processSidechain([inputs[0] || [], inputs[1] || []], outs);
     else {
       for (let c = 0; c < 2; c++) {
         const src = c === 0 ? inL : inR;

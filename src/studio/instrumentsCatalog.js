@@ -11,6 +11,8 @@ import {
   pluckPatch, reedPatch, stringPatch, synthPatch, vocalPatch, windPatch, worldPatch,
   DRUM_PAD_NOTES, harmSeries,
 } from './instrumentPatches.js';
+import { getSoundfontInstrument, listSoundfontInstruments } from './soundfontRegistry.js';
+import { registerExpansion } from './instrumentExpansion.js';
 
 export { DRUM_PAD_NOTES };
 
@@ -26,6 +28,7 @@ export const INSTRUMENT_FAMILIES = [
   { id: 'mallets', name: 'Mallets & Perc', desc: 'mallets, bells and hand percussion' },
   { id: 'world', name: 'World', desc: 'instruments from around the world' },
   { id: 'vocals', name: 'Voices', desc: 'choirs, vocal pads and synthetic voices' },
+  { id: 'soundfonts', name: 'SoundFonts', desc: 'loaded SF2 sound libraries and the built-in SoundFont bank' },
 ];
 
 export const DEFAULT_CONTROLS = { attack: 35, release: 40, tone: 50, glide: 0 };
@@ -311,6 +314,7 @@ register('bass', [
 /* ------------------------------------------------------------------ */
 
 register('synths', [
+  ['evolution-one', 'Evolution One', 'synth', { wave: 'sawtooth', unison: 5, spread: 24, width: 0.82, waveGain: 0.44, wave2: 'square', ratio2: 0.501, wave2Gain: 0.2, sub: 0.24, fm: { index: 1.1, ratio: 1, modRatio: 2.002, gain: 0.2, decay: 0.32 }, amp: { a: 0.014, d: 0.52, s: 0.76, r: 0.42 }, filter: { cutoff: 1650, q: 2.2, env: 32, d: 0.48, keytrack: 0.55 }, drive: 0.3, noise: { gain: 0.025, hp: 600, lp: 7000 }, body: [{ type: 'peaking', freq: 320, gain: 2.2, q: 0.9 }, { type: 'highshelf', freq: 6800, gain: 2 }], vib: { rate: 5.1, depth: 7, delay: 0.32, fade: 0.4 }, controls: { attack: 22, release: 44, tone: 56, glide: 18 } }, 'Flagship Evolution One polysynth: five-voice morphing unison, sub, FM bite and a resonant dual-envelope filter.', ['evolution', 'polysynth', 'flagship', 'lead', 'pad']],
   ['supersaw-lead', 'Supersaw Lead', 'synth', { wave: 'sawtooth', unison: 7, spread: 26, width: 0.75, waveGain: 0.54, sub: 0.14, amp: { a: 0.012, d: 0.2, s: 0.82, r: 0.24 }, filter: { cutoff: 3800, q: 1.3, env: 18, d: 0.3, keytrack: 0.5 }, drive: 0.25, tone: 58 }, 'Massive seven-voice trance lead with wide unison and a bright, cutting filter.', ['lead', 'trance', 'unison']],
   ['saw-lead', 'Classic Saw Lead', 'synth', { wave: 'sawtooth', unison: 2, spread: 9, waveGain: 0.6, wave2: 'square', ratio2: 1.003, wave2Gain: 0.2, filter: { cutoff: 2600, q: 2.1, env: 22, d: 0.35, keytrack: 0.6 }, amp: { a: 0.008, d: 0.3, s: 0.78, r: 0.22 }, drive: 0.32, vib: { rate: 5.6, depth: 9, delay: 0.28, fade: 0.3 } }, 'Bold dual-saw lead with a resonant filter sweep and expressive delayed vibrato.', ['lead', 'analog', 'saw']],
   ['square-lead', 'Square Lead', 'synth', { wave: 'square', waveGain: 0.52, wave2: 'square', ratio2: 0.5, wave2Gain: 0.18, filter: { cutoff: 2300, q: 1.8, env: 16, d: 0.3, keytrack: 0.5 }, amp: { a: 0.006, d: 0.2, s: 0.84, r: 0.16 }, drive: 0.2, vib: { rate: 5.9, depth: 8, delay: 0.2, fade: 0.25 } }, 'Hollow, woody square-wave lead with a classic video-game and synth-pop voice.', ['lead', 'square', 'retro']],
@@ -338,6 +342,9 @@ register('synths', [
 ]);
 
 
+// Expanded, fully synthesized catalog (400+ instruments across every family).
+registerExpansion(register);
+
 /* ------------------------------------------------------------------ */
 /* Lookup / normalization                                               */
 /* ------------------------------------------------------------------ */
@@ -345,15 +352,26 @@ register('synths', [
 export { INSTRUMENTS };
 
 export function getInstrument(id) {
-  return BY_ID.get(id) || BY_ID.get(DEFAULT_INSTRUMENT_ID);
+  return BY_ID.get(id) || getSoundfontInstrument(id) || BY_ID.get(DEFAULT_INSTRUMENT_ID);
 }
 
 export function instrumentExists(id) {
-  return BY_ID.has(id);
+  return BY_ID.has(id) || Boolean(getSoundfontInstrument(id));
+}
+
+/** True for user/built-in SoundFont instruments (loaded lazily from the registry). */
+export function isSoundfontIn(id) {
+  return !BY_ID.has(id) && Boolean(getSoundfontInstrument(id));
+}
+
+export function allInstruments() {
+  return INSTRUMENTS.concat(listSoundfontInstruments());
 }
 
 export function instrumentsByFamily(family) {
-  return family && family !== 'all' ? INSTRUMENTS.filter((i) => i.family === family) : INSTRUMENTS.slice();
+  if (family === 'soundfonts') return listSoundfontInstruments();
+  if (!family || family === 'all') return INSTRUMENTS.concat(listSoundfontInstruments());
+  return INSTRUMENTS.filter((i) => i.family === family);
 }
 
 export function searchInstruments(query = '', family = 'all') {
@@ -411,7 +429,7 @@ export function midiNoteName(midi) {
 }
 
 export const INSTRUMENT_FAMILY_COUNTS = INSTRUMENT_FAMILIES.reduce((acc, f) => {
-  acc[f.id] = INSTRUMENTS.filter((i) => i.family === f.id).length;
+  acc[f.id] = f.id === 'soundfonts' ? 0 : INSTRUMENTS.filter((i) => i.family === f.id).length;
   return acc;
 }, {});
 

@@ -1,18 +1,24 @@
 /**
  * Studio data model helpers: normalization, serialization, waveform paths, filenames.
- * A studio project's persisted data lives under { version, bpm, tracks, clips }.
+ * A studio project's persisted data lives under
+ * { version, bpm, timeSignature, tempoMap, tracks, clips, groups, buses, masterEffects, settings }.
  */
 import { normalizeEffects } from './effectsModel.js';
+import { normalizeTimeSignature, normalizeTempoMap, DEFAULT_TIME_SIGNATURE } from './tempo.js';
+import { normalizeAutomation } from './automation.js';
 import {
   DEFAULT_INSTRUMENT_ID, getInstrument, instrumentExists, normalizeInstrumentControls,
 } from './instrumentsCatalog.js';
 import { defaultAutoPitch, normalizeAutoPitch } from './autopitchCatalog.js';
 import { normalizeVocalTune } from './vocalTuneCatalog.js';
+import {
+  BUILTIN_SOUNDFONT_META, registerDocSoundfonts,
+} from './soundfontRegistry.js';
 
 export const TRACK_H = 92;
 export const MIN_CLIP = 0.2;
-export const MAX_TRACKS = 16;
-export const MAX_CLIPS = 160;
+export const MAX_TRACKS = 128;
+export const MAX_CLIPS = 1200;
 export const MAX_NOTES_PER_CLIP = 4096;
 export const MAX_NOTE_DURATION = 32;
 export const ZOOMS = [24, 36, 48, 64, 84, 110, 140];
@@ -60,8 +66,144 @@ export function nextTrackName(tracks, base = 'Track') {
   return `${base} ${tracks.length + 1}`;
 }
 
+export const DEFAULT_SETTINGS = {
+  metronome: false, metronomeLevel: 0.7, countIn: false, countInBars: 1, loop: false,
+  punchIn: false, punchInTime: 0, punchOut: false, punchOutTime: 0,
+  monitoring: false, inputDevice: '', outputDevice: '',
+  exportFormat: 'wav', bitDepth: 24, float: null, sampleRate: 44100, stems: false,
+  language: 'en',
+};
+export const EXPORT_FORMATS = ['wav', 'aiff'];
+export const EXPORT_SAMPLE_RATES = [44100, 48000, 96000, 192000];
+export const EXPORT_DEPTHS = ['16', '24', '32', '32f', '64f'];
+
+export function normalizeSettings(raw) {
+  const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const num = (v, min, max, fb) => Math.round(clampNum(v, min, max, fb) * 1000) / 1000;
+  const depth = String(r.bitDepth ?? '') === '32' && r.float === '32f' ? '32f'
+    : (String(r.bitDepth) === '64' || r.float === '64f' || String(r.bitDepth) === '64f') ? '64f'
+      : ['16', '24', '32', '32f'].includes(String(r.bitDepth ?? r.depth ?? '')) ? String(r.bitDepth ?? r.depth)
+        : (r.float === '32f' ? '32f' : '24');
+  const bitDepth = depth === '64f' ? 64 : depth === '32f' ? 32 : Number(depth);
+  const rate = Number(r.sampleRate);
+  return {
+    metronome: Boolean(r.metronome),
+    metronomeLevel: num(r.metronomeLevel, 0, 1, 0.7),
+    countIn: Boolean(r.countIn),
+    countInBars: Math.round(clampNum(r.countInBars, 1, 4, 1)),
+    loop: Boolean(r.loop),
+    punchIn: Boolean(r.punchIn),
+    punchInTime: num(r.punchInTime, 0, 3600, 0),
+    punchOut: Boolean(r.punchOut),
+    punchOutTime: num(r.punchOutTime, 0, 3600, 0),
+    monitoring: Boolean(r.monitoring),
+    inputDevice: typeof r.inputDevice === 'string' ? r.inputDevice.slice(0, 120) : '',
+    outputDevice: typeof r.outputDevice === 'string' ? r.outputDevice.slice(0, 120) : '',
+    exportFormat: r.exportFormat === 'aiff' ? 'aiff' : 'wav',
+    bitDepth,
+    float: depth === '32f' ? '32f' : depth === '64f' ? '64f' : null,
+    sampleRate: EXPORT_SAMPLE_RATES.includes(rate) ? rate : 44100,
+    stems: Boolean(r.stems),
+    language: typeof r.language === 'string' && /^[a-z]{2}$/.test(r.language) ? r.language : 'en',
+  };
+}
+
+export function normalizeBuses(raw, trackIds) {
+  const out = [];
+  const seen = new Set();
+  for (const b of Array.isArray(raw) ? raw : []) {
+    if (!b || typeof b !== 'object' || out.length >= 24) continue;
+    let id = typeof b.id === 'string' && b.id ? b.id.slice(0, 80) : uid('bus');
+    if (seen.has(id)) id = uid('bus');
+    seen.add(id);
+    out.push({
+      id,
+      name: String(b.name || '').trim().slice(0, 40) || `Bus ${out.length + 1}`,
+      color: isHexColor(b.color) ? b.color : trackColorAt(out.length),
+      volume: Math.round(clampNum(b.volume, 0, 1.5, 0.85) * 100) / 100,
+      pan: Math.round(clampNum(b.pan, -1, 1, 0) * 100) / 100,
+      muted: Boolean(b.muted),
+      solo: Boolean(b.solo),
+      effects: normalizeEffects(b.effects),
+    });
+  }
+  void trackIds;
+  return out;
+}
+
+export function normalizeGroups(raw) {
+  const out = [];
+  const seen = new Set();
+  for (const g of Array.isArray(raw) ? raw : []) {
+    if (!g || typeof g !== 'object' || out.length >= 32) continue;
+    let id = typeof g.id === 'string' && g.id ? g.id.slice(0, 80) : uid('grp');
+    if (seen.has(id)) id = uid('grp');
+    seen.add(id);
+    out.push({
+      id,
+      name: String(g.name || '').trim().slice(0, 40) || `Group ${out.length + 1}`,
+      color: isHexColor(g.color) ? g.color : trackColorAt(out.length + 4),
+      muted: Boolean(g.muted),
+    });
+  }
+  return out;
+}
+
+function normalizeSends(raw, busIds) {
+  const out = [];
+  const seen = new Set();
+  for (const s of Array.isArray(raw) ? raw : []) {
+    if (!s || typeof s !== 'object' || !busIds.has(s.busId) || seen.has(s.busId)) continue;
+    seen.add(s.busId);
+    out.push({ busId: s.busId, level: Math.round(clampNum(s.level, 0, 1, 0) * 100) / 100 });
+  }
+  return out.slice(0, 16);
+}
+
+function audioClipExtras(c) {
+  return {
+    gain: Math.round(clampNum(c.gain, 0, 4, 1) * 100) / 100,
+    timeStretch: Math.round(clampNum(c.timeStretch, 0.25, 4, 1) * 100) / 100,
+    pitchShift: Math.round(clampNum(c.pitchShift, -24, 24, 0) * 100) / 100,
+    followTempo: Boolean(c.followTempo),
+    origBpm: Math.round(clampNum(c.origBpm, 0, 240, 0)),
+  };
+}
+
+/** Normalize the project's attached SoundFont list (built-in bank is always present first). */
+export function normalizeSoundfonts(raw) {
+  const out = [{
+    id: BUILTIN_SOUNDFONT_META.id, name: BUILTIN_SOUNDFONT_META.name, url: '', builtin: true,
+    presets: BUILTIN_SOUNDFONT_META.presets.map((p) => ({ ...p })),
+  }];
+  const seen = new Set([BUILTIN_SOUNDFONT_META.id]);
+  for (const sf of Array.isArray(raw) ? raw : []) {
+    if (!sf || typeof sf !== 'object' || out.length >= 24) continue;
+    const id = typeof sf.id === 'string' ? sf.id.trim().slice(0, 80) : '';
+    if (!id || seen.has(id)) continue;
+    if (sf.builtin) continue;
+    const url = typeof sf.url === 'string' && sf.url.startsWith('/uploads/') ? sf.url.slice(0, 300) : '';
+    if (!url) continue;
+    seen.add(id);
+    const presets = (Array.isArray(sf.presets) ? sf.presets : []).slice(0, 128).map((p, i) => ({
+      index: i,
+      name: String(p?.name || `Preset ${i + 1}`).trim().slice(0, 60) || `Preset ${i + 1}`,
+      bank: Math.round(clampNum(p?.bank, 0, 16383, 0)),
+      program: Math.round(clampNum(p?.program, 0, 127, 0)),
+      zoneCount: Math.max(0, Math.round(clampNum(p?.zoneCount, 0, 999, 0))),
+    }));
+    if (!presets.length) continue;
+    out.push({ id, name: (String(sf.name || `${id}.sf2`).trim().slice(0, 80)) || `${id}.sf2`, url, builtin: false, presets });
+  }
+  return out;
+}
+
 export function emptyDoc(bpm = 92) {
-  return { version: 1, bpm, tracks: [], clips: [] };
+  return {
+    version: 1, bpm, timeSignature: { ...DEFAULT_TIME_SIGNATURE }, tempoMap: [],
+    tracks: [], clips: [], groups: [], buses: [], masterEffects: [], settings: normalizeSettings(null),
+    soundfonts: normalizeSoundfonts([]),
+  };
 }
 
 function cleanPeaks(peaks) {
@@ -121,6 +263,16 @@ export function midiClipEndNotes(clip) {
 export function normalizeDoc(raw) {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const bpm = Math.round(clampNum(src.bpm, 40, 240, 92));
+  const timeSignature = normalizeTimeSignature(src.timeSignature);
+  const tempoMap = normalizeTempoMap(src.tempoMap, bpm);
+  const groups = normalizeGroups(src.groups);
+  const groupIds = new Set(groups.map((g) => g.id));
+  const buses = normalizeBuses(src.buses);
+  const busIds = new Set(buses.map((b) => b.id));
+  const masterEffects = normalizeEffects(src.masterEffects);
+  const settings = normalizeSettings(src.settings);
+  const soundfonts = normalizeSoundfonts(src.soundfonts);
+  registerDocSoundfonts({ soundfonts });
   const tracks = [];
   const trackIds = new Set();
   const trackKinds = new Map();
@@ -138,8 +290,13 @@ export function normalizeDoc(raw) {
       type,
       color: isHexColor(t.color) ? t.color : trackColorAt(tracks.length),
       volume: Math.round(clampNum(t.volume, 0, 1.5, 0.85) * 100) / 100,
+      pan: Math.round(clampNum(t.pan, -1, 1, 0) * 100) / 100,
       muted: Boolean(t.muted),
       solo: Boolean(t.solo),
+      groupId: typeof t.groupId === 'string' && groupIds.has(t.groupId) ? t.groupId : null,
+      output: typeof t.output === 'string' && busIds.has(t.output) ? t.output : 'master',
+      sends: normalizeSends(t.sends, busIds),
+      automation: normalizeAutomation(t.automation),
       effects: normalizeEffects(t.effects),
     };
     if (type === 'instrument') {
@@ -204,16 +361,21 @@ export function normalizeDoc(raw) {
       peaks: cleanPeaks(c.peaks),
       kind: ['beat', 'vocal', 'file', 'remix'].includes(c.kind) ? c.kind : 'file',
       vocalTune: normalizeVocalTune(c.vocalTune, finalSource),
+      ...audioClipExtras(c),
     });
   }
-  return { version: 1, bpm, tracks, clips };
+  return { version: 1, bpm, timeSignature, tempoMap, tracks, clips, groups, buses, masterEffects, settings, soundfonts };
 }
 
 export function serializeTrack(t) {
   const isInst = t.type === 'instrument';
   const out = {
     id: t.id, name: t.name, type: isInst ? 'instrument' : 'audio', color: t.color,
-    volume: t.volume, muted: t.muted, solo: t.solo, effects: normalizeEffects(t.effects),
+    volume: t.volume, pan: Math.round(clampNum(t.pan, -1, 1, 0) * 100) / 100,
+    muted: t.muted, solo: t.solo, groupId: t.groupId || null, output: t.output || 'master',
+    sends: normalizeSends(t.sends, new Set((t.sends || []).map((s) => s.busId))),
+    automation: normalizeAutomation(t.automation),
+    effects: normalizeEffects(t.effects),
   };
   if (isInst) out.instrument = normalizeInstrumentState(t.instrument);
   else out.autopitch = normalizeAutoPitch(t.autopitch);
@@ -232,6 +394,7 @@ export function serializeClip(c) {
     id: c.id, trackId: c.trackId, name: c.name, audioUrl: c.audioUrl, start: c.start, offset: c.offset,
     duration: c.duration, sourceDuration: c.sourceDuration, peaks: c.peaks, kind: c.kind,
     vocalTune: normalizeVocalTune(c.vocalTune, c.sourceDuration),
+    ...audioClipExtras(c),
   };
 }
 
@@ -240,8 +403,15 @@ export function docData(doc) {
   return {
     version: 1,
     bpm: doc.bpm,
+    timeSignature: normalizeTimeSignature(doc.timeSignature),
+    tempoMap: normalizeTempoMap(doc.tempoMap, doc.bpm),
     tracks: (doc.tracks || []).map(serializeTrack),
     clips: (doc.clips || []).map(serializeClip),
+    groups: normalizeGroups(doc.groups),
+    buses: normalizeBuses(doc.buses),
+    masterEffects: normalizeEffects(doc.masterEffects),
+    settings: normalizeSettings(doc.settings),
+    soundfonts: normalizeSoundfonts(doc.soundfonts),
   };
 }
 
