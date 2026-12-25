@@ -347,7 +347,11 @@ export async function registerSoundfontFile(name, bytes, url, uploadMeta = null)
   const parsed = parseSf2(bytes);
   const cleanName = String(name || parsed.name || 'SoundFont.sf2').slice(0, 80);
   const id = uploadMeta?.id || `sf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-  const asset = registerSoundfont({ id, name: cleanName, url, builtin: false, presets: parsed.presets.map((p, i) => ({ ...p, index: i })) });
+  const presets = parsed.presets.map((p, i) => ({
+    index: i, name: p.name, bank: p.bank || 0, program: p.program || 0, zoneCount: p.zones?.length || 0,
+    zones: p.zones,
+  }));
+  const asset = registerSoundfont({ id, name: cleanName, url, builtin: false, presets });
   return asset;
 }
 

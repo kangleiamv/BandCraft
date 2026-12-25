@@ -4,7 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import {
-  db, tx, nowIso, DATA_DIR, AUDIO_DIR, IMAGE_DIR,
+  db, tx, nowIso, DATA_DIR, AUDIO_DIR, IMAGE_DIR, SOUNDFONT_DIR,
 } from './db.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -185,6 +185,24 @@ app.post('/api/avatar', requireAuth, express.raw({ type: () => true, limit: '4mb
   db.prepare('UPDATE users SET avatar_url = ? WHERE id = ?').run(url, req.user.id);
   const fresh = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
   res.status(201).json({ avatarUrl: url, user: publicUser(fresh) });
+});
+
+/* SoundFont 2 (.sf2) banks — stored next to audio and served from /uploads/soundfonts. */
+const MAX_SOUNDFONT_BYTES = 32 * 1024 * 1024;
+app.post('/api/soundfonts', requireAuth, express.raw({ type: () => true, limit: MAX_SOUNDFONT_BYTES }), (req, res) => {
+  const buf = req.body;
+  if (!Buffer.isBuffer(buf) || buf.length === 0) fail(400, 'No SoundFont data was received.');
+  if (buf.length < 64 || buf.subarray(0, 4).toString('ascii') !== 'RIFF' || buf.subarray(8, 12).toString('ascii') !== 'sfbk') {
+    fail(415, 'That file is not a SoundFont 2 (.sf2) bank.');
+  }
+  let rawName = 'soundfont.sf2';
+  try { rawName = decodeURIComponent(String(req.headers['x-file-name'] || 'soundfont.sf2')); } catch { rawName = 'soundfont.sf2'; }
+  const name = (rawName.split(/[\\/]/).pop() || 'soundfont.sf2').replace(/\.sf2$/i, '').trim().slice(0, 80) || 'soundfont';
+  const id = crypto.randomUUID();
+  const filename = `${id}.sf2`;
+  fs.writeFileSync(path.join(SOUNDFONT_DIR, filename), buf);
+  const url = `/uploads/soundfonts/${filename}`;
+  res.status(201).json({ id, url, name, size: buf.length, mime: 'audio/x-soundfont', createdAt: nowIso() });
 });
 
 app.use(express.json({ limit: '2mb' }));
@@ -502,6 +520,100 @@ app.post('/api/tracks/:id/fork', requireAuth, (req, res) => {
 });
 
 /* ------------------------------------------------------------------ */
+/* Songtree — collaborative branches under a published track           */
+/* ------------------------------------------------------------------ */
+
+function listTreeNodes(trackId) {
+  return db.prepare(`
+    SELECT n.id, n.track_id, n.user_id, n.parent_id, n.body, n.audio_url, n.created_at,
+           u.username, u.display_name, u.avatar_color, u.avatar_url
+    FROM songtree_nodes n JOIN users u ON u.id = n.user_id
+    WHERE n.track_id = ? ORDER BY n.created_at ASC
+  `).all(trackId).map((n) => ({
+    id: n.id,
+    trackId: n.track_id,
+    parentId: n.parent_id || null,
+    body: n.body || '',
+    audioUrl: n.audio_url || null,
+    createdAt: n.created_at,
+    userId: n.user_id,
+    user: { id: n.user_id, username: n.username, displayName: n.display_name, avatarColor: n.avatar_color, avatarUrl: n.avatar_url },
+  }));
+}
+
+app.get('/api/tracks/:id/tree', (req, res) => {
+  const track = db.prepare('SELECT id FROM tracks WHERE id = ?').get(req.params.id);
+  if (!track) fail(404, 'Track not found.');
+  const nodes = listTreeNodes(track.id);
+  res.json({ nodes, count: nodes.length });
+});
+
+app.post('/api/tracks/:id/tree', requireAuth, (req, res) => {
+  const track = db.prepare('SELECT id, user_id, title FROM tracks WHERE id = ?').get(req.params.id);
+  if (!track) fail(404, 'Track not found.');
+  const body = clean(req.body?.body, 500);
+  let audioUrl = null;
+  if (req.body?.audioUrl !== undefined && req.body?.audioUrl !== null && req.body?.audioUrl !== '') {
+    audioUrl = clean(req.body.audioUrl, 200);
+    if (!/^\/uploads\/audio\/[a-z0-9-]+\.(wav|mp3|ogg|webm|m4a|aac|flac)$/i.test(audioUrl)) fail(400, 'Invalid branch audio.');
+  }
+  if (!body && !audioUrl) fail(400, 'Add a note or a recorded branch first.');
+  let parentId = null;
+  if (req.body?.parentId) {
+    const parent = db.prepare('SELECT id FROM songtree_nodes WHERE id = ? AND track_id = ?').get(String(req.body.parentId), track.id);
+    if (!parent) fail(400, 'That branch no longer exists.');
+    parentId = parent.id;
+  }
+  const count = db.prepare('SELECT COUNT(*) AS n FROM songtree_nodes WHERE track_id = ?').get(track.id).n;
+  if (count >= 200) fail(409, 'This Songtree is full (200 branches).');
+  const id = crypto.randomUUID();
+  const now = nowIso();
+  db.prepare('INSERT INTO songtree_nodes (id, track_id, user_id, parent_id, body, audio_url, created_at) VALUES (?,?,?,?,?,?,?)')
+    .run(id, track.id, req.user.id, parentId, body, audioUrl, now);
+  notify({ userId: track.user_id, actorId: req.user.id, type: 'songtree', trackId: track.id });
+  const node = listTreeNodes(track.id).find((n) => n.id === id);
+  res.status(201).json({ node, count: count + 1 });
+});
+
+app.delete('/api/tree/:id', requireAuth, (req, res) => {
+  const node = db.prepare(`
+    SELECT n.id, n.user_id, t.id AS track_id, t.user_id AS track_owner
+    FROM songtree_nodes n JOIN tracks t ON t.id = n.track_id WHERE n.id = ?
+  `).get(req.params.id);
+  if (!node) fail(404, 'Branch not found.');
+  if (node.user_id !== req.user.id && node.track_owner !== req.user.id) fail(403, 'You cannot delete this branch.');
+  db.prepare('DELETE FROM songtree_nodes WHERE id = ?').run(node.id);
+  const nodes = listTreeNodes(node.track_id);
+  res.json({ ok: true, nodes, count: nodes.length });
+});
+
+app.get('/api/songtree', (req, res) => {
+  const trees = db.prepare(`
+    SELECT t.id, t.title, t.genre, t.cover_color, t.audio_url, t.user_id,
+           u.username, u.display_name, u.avatar_color, u.avatar_url,
+           COUNT(n.id) AS branch_count, MAX(n.created_at) AS last_branch_at
+    FROM tracks t JOIN users u ON u.id = t.user_id
+    JOIN songtree_nodes n ON n.track_id = t.id
+    GROUP BY t.id ORDER BY last_branch_at DESC LIMIT 24
+  `).all().map((t) => ({
+    trackId: t.id, title: t.title, genre: t.genre, coverColor: t.cover_color || '#f12c18', audioUrl: t.audio_url,
+    branchCount: Number(t.branch_count) || 0, lastBranchAt: t.last_branch_at,
+    owner: { id: t.user_id, username: t.username, displayName: t.display_name, avatarColor: t.avatar_color, avatarUrl: t.avatar_url },
+  }));
+  const recent = db.prepare(`
+    SELECT n.id, n.track_id, n.body, n.audio_url, n.created_at, t.title AS track_title, t.cover_color,
+           n.user_id, u.username, u.display_name, u.avatar_color, u.avatar_url
+    FROM songtree_nodes n JOIN tracks t ON t.id = n.track_id JOIN users u ON u.id = n.user_id
+    ORDER BY n.created_at DESC LIMIT 30
+  `).all().map((n) => ({
+    id: n.id, trackId: n.track_id, trackTitle: n.track_title, coverColor: n.cover_color || '#f12c18',
+    body: n.body || '', audioUrl: n.audio_url || null, createdAt: n.created_at, userId: n.user_id,
+    user: { id: n.user_id, username: n.username, displayName: n.display_name, avatarColor: n.avatar_color, avatarUrl: n.avatar_url },
+  }));
+  res.json({ trees, recent });
+});
+
+/* ------------------------------------------------------------------ */
 /* Projects & publishing                                               */
 /* ------------------------------------------------------------------ */
 
@@ -530,7 +642,14 @@ app.get('/api/projects', requireAuth, (req, res) => {
 function validateProjectData(data) {
   if (!data || typeof data !== 'object' || Array.isArray(data)) fail(400, 'Project data must be an object.');
   if (data.tracks !== undefined && !Array.isArray(data.tracks)) fail(400, 'Project tracks must be an array.');
-  if ((data.tracks || []).length > 64) fail(400, 'A project can contain up to 64 tracks.');
+  if (data.clips !== undefined && !Array.isArray(data.clips)) fail(400, 'Project clips must be an array.');
+  if (data.groups !== undefined && !Array.isArray(data.groups)) fail(400, 'Project groups must be an array.');
+  if (data.buses !== undefined && !Array.isArray(data.buses)) fail(400, 'Project buses must be an array.');
+  if (data.tempoMap !== undefined && !Array.isArray(data.tempoMap)) fail(400, 'Project tempo map must be an array.');
+  if (data.masterEffects !== undefined && !Array.isArray(data.masterEffects)) fail(400, 'Project master effects must be an array.');
+  if (data.soundfonts !== undefined && !Array.isArray(data.soundfonts)) fail(400, 'Project SoundFonts must be an array.');
+  if ((data.tracks || []).length > 128) fail(400, 'A project can contain up to 128 tracks.');
+  if ((data.clips || []).length > 1200) fail(400, 'A project can contain up to 1200 clips.');
   const serialized = JSON.stringify(data);
   if (serialized.length > 1_800_000) fail(413, 'Project is too large to save.');
   return serialized;

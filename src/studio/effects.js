@@ -2399,6 +2399,7 @@ export async function createEffectChain(ctx, effects, { bpm = 92, sidechainSourc
       const mix = clampN(entry.mix, 0, 1, 1);
       const parallel = entry.routing === 'parallel';
       const audioIn = fx.audioInput || 0;
+      let laneLevel = null;
       try {
         if (parallel) {
           // Parallel lane: chain input → effect → level (mix) → chain output.
@@ -2407,6 +2408,7 @@ export async function createEffectChain(ctx, effects, { bpm = 92, sidechainSourc
           fx.output.connect(level);
           level.connect(chainOutput);
           extraNodes.push(level);
+          laneLevel = level;
         } else if (mix < 0.999) {
           // Serial effect with dry/wet crossfade.
           const merge = makeGain(ctx, 1);
@@ -2424,7 +2426,7 @@ export async function createEffectChain(ctx, effects, { bpm = 92, sidechainSourc
       } catch (err) {
         console.warn(`[fx] connect failed for ${entry.slug}`, err);
       }
-      active.push({ id: entry.id, slug: entry.slug, fx, params: { ...entry.params }, entry, levelNode: null });
+      active.push({ id: entry.id, slug: entry.slug, fx, params: { ...entry.params }, entry, laneLevel });
       void entries;
     }
     try { prev.connect(chainOutput); } catch { /* noop */ }
@@ -2452,9 +2454,8 @@ export async function createEffectChain(ctx, effects, { bpm = 92, sidechainSourc
       const entry = byId.get(a.id);
       if (!entry) continue;
       // Parallel effects use `mix` as their lane level in real time.
-      if (entry.routing === 'parallel') {
-        const level = extraNodes[active.indexOf(a)]; // parallel effects each own one extra node, in order
-        void level;
+      if (entry.routing === 'parallel' && a.laneLevel?.gain) {
+        try { a.laneLevel.gain.setTargetAtTime(clampN(entry.mix, 0, 1, 1), ctx.currentTime, 0.012); } catch { /* noop */ }
       }
       const u = a.fx.updaters || {};
       const wild = u['*'];

@@ -3,32 +3,104 @@
  * uploads, mixdown and publishing. UI lives in pages/StudioPage.jsx.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, uploadAudioBlob } from '../api.js';
+import { api, uploadAudioBlob, uploadBinary } from '../api.js';
 import { useToast } from '../context/ToastContext.jsx';
 import {
-  bufferToWavBlob, cacheBuffer, computePeaks, decodeBlob, loadAudioBuffer, peekBuffer, renderMix, resumeAudio,
+  bufferToWavBlob, cacheBuffer, clipStretchRate, computePeaks, decodeBlob, loadAudioBuffer, peekBuffer, renderMix, resumeAudio,
 } from './audio.js';
+import { detectOnsets, encodeWavPCM, normalizeGain, resampleChannels, sliceChannels } from './audioTools.js';
+import {
+  MAX_AUTOMATION_LANES, clampAutomationValue, removeAutomationPoint as removeAutoPoint, upsertAutomationPoint,
+} from './automation.js';
 import { getKit } from './beatmaker.js';
 import { PRESETS } from './effectsCatalog.js';
 import {
-  MAX_EFFECTS_PER_TRACK, makeEffect, normalizeParamValue, paramDef, presetToEffects,
+  MAX_EFFECTS_PER_TRACK, makeEffect, normalizeEffectEntry, normalizeParamValue, paramDef, presetToEffects,
 } from './effectsModel.js';
+import { storeLanguage } from './i18n.js';
 import {
   DEFAULT_CONTROLS, DEFAULT_INSTRUMENT_ID, getInstrument, instrumentExists, normalizeInstrumentControls,
 } from './instrumentsCatalog.js';
 import {
   defaultAutoPitch, detectKeyFromBuffers, getScale, normalizeAutoPitch,
 } from './autopitchCatalog.js';
+import { getLoop, renderLoopWav } from './loops.js';
+import { encodeMidi, parseMidi } from './midiFile.js';
 import {
-  AUDIO_NAME_EXT, AUDIO_UPLOAD_MIME, MAX_CLIPS, MAX_TRACKS, MIN_CLIP, ZOOMS, docContentEnd, normalizeAudioMime,
-  normalizeDoc, normalizeMidiNotes, round3, safeFileName, savePayload, serializeSave, snapTime, trackColorAt, uid,
+  AUDIO_NAME_EXT, AUDIO_UPLOAD_MIME, MAX_CLIPS, MAX_TRACKS, MIN_CLIP, ZOOMS, docContentEnd, docData, downloadBlob, normalizeAudioMime,
+  normalizeDoc, normalizeMidiNotes, normalizeSettings, normalizeSoundfonts, round3, safeFileName, savePayload, serializeSave, snapTime, trackColorAt, uid,
 } from './model.js';
+import {
+  buildProjectBundle, buildStemsZip, encodeMixBuffer, exportLabel, fetchProjectAudio, parseProjectBundle, remapProjectAudio, resolveExportOptions,
+} from './projectFile.js';
+import { parseSoundfontInstrumentId, unregisterSoundfont } from './soundfontRegistry.js';
+import { initBuiltinSoundfont, registerSoundfontFile } from './soundfont.js';
+import {
+  MAX_BPM, MAX_TEMPO_POINTS, MIN_BPM, bpmAtTime, normalizeTempoMap, normalizeTimeSignature,
+} from './tempo.js';
 import { useTransport } from './transport.js';
 import { analyzeTuneAudio } from './vocalTuneAnalysis.js';
 import { normalizeTuneNotes, normalizeVocalTune } from './vocalTuneCatalog.js';
 
+// Built-in SoundFont bank (6 procedurally sampled presets) is always available.
+try { initBuiltinSoundfont(); } catch { /* noop */ }
+
+const HISTORY_LIMIT = 1000;
+
 function snapshot(d) {
-  return { title: d.title, bpm: d.bpm, tracks: d.tracks, clips: d.clips };
+  return {
+    title: d.title, bpm: d.bpm, timeSignature: d.timeSignature, tempoMap: d.tempoMap,
+    tracks: d.tracks, clips: d.clips, groups: d.groups, buses: d.buses,
+    masterEffects: d.masterEffects, settings: d.settings, soundfonts: d.soundfonts,
+  };
+}
+
+/* Effect chain scopes: 'master' | 'bus:<busId>' | <trackId> */
+function parseScope(scope) {
+  if (scope === 'master') return { kind: 'master', id: null };
+  if (typeof scope === 'string' && scope.startsWith('bus:')) return { kind: 'bus', id: scope.slice(4) };
+  return { kind: 'track', id: scope };
+}
+
+function scopeEffects(cur, scope) {
+  if (!cur) return null;
+  const { kind, id } = parseScope(scope);
+  if (kind === 'master') return cur.masterEffects || [];
+  if (kind === 'bus') {
+    const bus = (cur.buses || []).find((b) => b.id === id);
+    return bus ? (bus.effects || []) : null;
+  }
+  const track = (cur.tracks || []).find((t) => t.id === id);
+  return track ? (track.effects || []) : null;
+}
+
+function withScopeEffects(cur, scope, effects) {
+  const { kind, id } = parseScope(scope);
+  if (kind === 'master') return { ...cur, masterEffects: effects };
+  if (kind === 'bus') return { ...cur, buses: (cur.buses || []).map((b) => (b.id === id ? { ...b, effects } : b)) };
+  return { ...cur, tracks: (cur.tracks || []).map((t) => (t.id === id ? { ...t, effects } : t)) };
+}
+
+function findScopeEffect(cur, scope, effectId) {
+  return (scopeEffects(cur, scope) || []).find((e) => e.id === effectId) || null;
+}
+
+/** Rescale follow-tempo clip lengths when the tempo map changes so their audio still fits. */
+function rescaleFollowClips(prevDoc, nextDoc) {
+  if (!nextDoc || !prevDoc) return nextDoc;
+  if (!(nextDoc.clips || []).some((c) => c.followTempo && Number(c.origBpm) > 0)) return nextDoc;
+  let changed = false;
+  const clips = nextDoc.clips.map((c) => {
+    if (c.kind === 'midi' || !c.followTempo || !(Number(c.origBpm) > 0)) return c;
+    const oldBpm = bpmAtTime(prevDoc, c.start);
+    const newBpm = bpmAtTime(nextDoc, c.start);
+    if (!(oldBpm > 0) || !(newBpm > 0) || Math.abs(oldBpm - newBpm) < 1e-6) return c;
+    const duration = round3(Math.min(1800, Math.max(MIN_CLIP, c.duration * (oldBpm / newBpm))));
+    if (duration === c.duration) return c;
+    changed = true;
+    return { ...c, duration };
+  });
+  return changed ? { ...nextDoc, clips } : nextDoc;
 }
 
 function pickUploadMime(file) {
@@ -45,7 +117,8 @@ function pickUploadMime(file) {
 function makeTrack(doc, name) {
   return {
     id: uid('trk'), name: String(name).slice(0, 40), type: 'audio', color: trackColorAt(doc.tracks.length),
-    volume: 0.85, muted: false, solo: false, effects: [], autopitch: defaultAutoPitch(),
+    volume: 0.85, pan: 0, muted: false, solo: false, groupId: null, output: 'master', sends: [], automation: [],
+    effects: [], autopitch: defaultAutoPitch(),
   };
 }
 
@@ -55,7 +128,8 @@ function makeInstrumentTrack(doc, instrumentId) {
   const name = (same ? `${ins.name} ${same + 1}` : ins.name).slice(0, 40);
   return {
     id: uid('trk'), name, type: 'instrument', color: trackColorAt(doc.tracks.length),
-    volume: 0.85, muted: false, solo: false, effects: [],
+    volume: 0.85, pan: 0, muted: false, solo: false, groupId: null, output: 'master', sends: [], automation: [],
+    effects: [],
     instrument: { id: ins.id, controls: normalizeInstrumentControls(ins.controls, DEFAULT_CONTROLS) },
   };
 }
@@ -67,6 +141,8 @@ function pickClipFields(src) {
     id: src.id, trackId: src.trackId, name: src.name, audioUrl: src.audioUrl, start: src.start,
     offset: src.offset, duration: src.duration, sourceDuration: src.sourceDuration, peaks: src.peaks, kind: src.kind,
     vocalTune: src.vocalTune,
+    gain: src.gain ?? 1, timeStretch: src.timeStretch ?? 1, pitchShift: src.pitchShift ?? 0,
+    followTempo: Boolean(src.followTempo), origBpm: src.origBpm ?? 0,
   };
 }
 
@@ -115,6 +191,11 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
   const lastApPushRef = useRef({ key: '', t: 0 });
   const lastNotesPushRef = useRef({ key: '', t: 0 });
   const lastVtPushRef = useRef({ key: '', t: 0 });
+  const lastPanPushRef = useRef({ id: '', t: 0 });
+  const lastSendPushRef = useRef({ key: '', t: 0 });
+  const lastBusPushRef = useRef({ key: '', t: 0 });
+  const lastSettingsPushRef = useRef({ key: '', t: 0 });
+  const lastClipAudioPushRef = useRef({ key: '', t: 0 });
   const midiRecRef = useRef(null);
   const midiRecordingRef = useRef(false);
   const apMaskRef = useRef('');
@@ -238,7 +319,7 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
     if (!cur) return;
     const h = historyRef.current;
     h.past.push(snapshot(cur));
-    if (h.past.length > 60) h.past.shift();
+    if (h.past.length > HISTORY_LIMIT) h.past.shift();
     h.future = [];
     setHistVersion((v) => v + 1);
   }, []);
@@ -268,9 +349,9 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
     const cur = docRef.current;
     if (pushTo && cur) {
       pushTo.push(snapshot(cur));
-      if (pushTo.length > 60) pushTo.shift();
+      if (pushTo.length > HISTORY_LIMIT) pushTo.shift();
     }
-    const restored = { ...next };
+    const restored = { ...normalizeDoc(next), title: next.title };
     docRef.current = restored;
     setDoc(restored);
     setSelectedClipId((id) => (id && restored.clips.some((c) => c.id === id) ? id : null));
@@ -377,13 +458,24 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
     return ok;
   }, [saveNow, toast]);
 
-  // Re-schedule playback when the mix balance or instrument setup changes while playing.
-  const mixKey = useMemo(() => (doc ? doc.tracks.map((t) => {
-    const inst = t.type === 'instrument'
-      ? `${t.instrument?.id || DEFAULT_INSTRUMENT_ID}:${JSON.stringify(t.instrument?.controls || {})}`
-      : (t.autopitch?.enabled ? 'ap1' : 'ap0');
-    return `${t.id}:${t.muted ? 1 : 0}:${t.solo ? 1 : 0}:${t.volume}:${t.type}:${inst}`;
-  }).join('|') : ''), [doc]);
+  // Re-schedule playback when the mix balance, routing, tempo, clips or instrument setup changes.
+  const mixKey = useMemo(() => {
+    if (!doc) return '';
+    const tracks = doc.tracks.map((t) => {
+      const inst = t.type === 'instrument'
+        ? `${t.instrument?.id || DEFAULT_INSTRUMENT_ID}:${JSON.stringify(t.instrument?.controls || {})}`
+        : (t.autopitch?.enabled ? 'ap1' : 'ap0');
+      const sends = (t.sends || []).map((x) => `${x.busId}=${x.level}`).join(',');
+      return `${t.id}:${t.muted ? 1 : 0}:${t.solo ? 1 : 0}:${t.volume}:${t.pan || 0}:${t.groupId || ''}:${t.output || 'master'}:${sends}:${t.type}:${inst}`;
+    }).join('|');
+    const groups = (doc.groups || []).map((g) => `${g.id}:${g.muted ? 1 : 0}`).join(',');
+    const buses = (doc.buses || []).map((b) => `${b.id}:${b.muted ? 1 : 0}:${b.solo ? 1 : 0}:${b.volume}:${b.pan || 0}`).join('|');
+    const clips = doc.clips.map((c) => (c.kind === 'midi'
+      ? `m:${c.id}:${c.trackId}:${c.start}:${c.duration}:${(c.notes || []).map((n) => `${n.midi}@${n.start}+${n.duration}v${n.velocity}`).join(',')}`
+      : `a:${c.id}:${c.trackId}:${c.start}:${c.duration}:${c.offset}:${c.audioUrl}:${c.gain ?? 1}:${c.timeStretch ?? 1}:${c.pitchShift ?? 0}:${c.followTempo ? 1 : 0}:${c.origBpm ?? 0}:${c.vocalTune?.enabled ? JSON.stringify(c.vocalTune) : ''}`)).join('|');
+    const sf = (doc.soundfonts || []).map((x) => `${x.id}:${x.url}:${(x.presets || []).map((p) => p.name).join(',')}`).join(',');
+    return `${doc.bpm}|${JSON.stringify(doc.timeSignature || null)}|${JSON.stringify(doc.tempoMap || [])}|${tracks}|${groups}|${buses}|${clips}|${sf}`;
+  }, [doc]);
   useEffect(() => {
     if (playingRef.current) scheduleReschedule();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -391,7 +483,10 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
 
   // Live effects: push chain changes into the running graph without restarting playback.
   const fxSig = useMemo(() => (doc
-    ? `${doc.bpm}|` + doc.tracks.map((t) => (t.effects || []).map((e) => `${e.id}:${e.slug}:${e.bypass ? 1 : 0}:${JSON.stringify(e.params)}`).join(';')).join('|')
+    ? `${doc.bpm}|${JSON.stringify(doc.tempoMap || [])}|`
+      + doc.tracks.map((t) => (t.effects || []).map((e) => JSON.stringify(e)).join(';')).join('|')
+      + `#master:${(doc.masterEffects || []).map((e) => JSON.stringify(e)).join(';')}`
+      + `#buses:${(doc.buses || []).map((b) => (b.effects || []).map((e) => JSON.stringify(e)).join(';')).join('|')}`
     : ''), [doc]);
   useEffect(() => {
     if (playingRef.current) refreshEffects(docRef.current);
@@ -429,42 +524,35 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
     toast(`Maximum amount of effects reached (${MAX_EFFECTS_PER_TRACK} per track)`, 'info');
   }, [toast]);
 
-  const addEffect = useCallback((trackId, effectSlug, opts = {}) => {
+  const addEffect = useCallback((scope, effectSlug, opts = {}) => {
     const entry = makeEffect(effectSlug, opts);
     if (!entry) return false;
     let added = false;
+    let full = false;
     runEdit((cur) => {
-      const track = cur.tracks.find((t) => t.id === trackId);
-      if (!track) return cur;
-      const effects = track.effects || [];
-      if (effects.length >= MAX_EFFECTS_PER_TRACK) return cur;
+      const effects = scopeEffects(cur, scope);
+      if (effects === null) return cur;
+      if (effects.length >= MAX_EFFECTS_PER_TRACK) { full = true; return cur; }
       added = true;
-      return { ...cur, tracks: cur.tracks.map((t) => (t.id === trackId ? { ...t, effects: [...effects, entry] } : t)) };
+      return withScopeEffects(cur, scope, [...effects, entry]);
     });
-    if (!added) {
-      const track = docRef.current?.tracks.find((t) => t.id === trackId);
-      if (track && (track.effects || []).length >= MAX_EFFECTS_PER_TRACK) fxLimitToast();
-    }
+    if (full) fxLimitToast();
     return added;
   }, [runEdit, fxLimitToast]);
 
-  /** Append a factory preset's chain (or replace the track chain). */
-  const applyPreset = useCallback((trackId, presetSlug, { replace = false } = {}) => {
+  /** Append a factory preset's chain to a track, bus:&lt;id&gt; or master (or replace the chain). */
+  const applyPreset = useCallback((scope, presetSlug, { replace = false } = {}) => {
     const preset = PRESETS[presetSlug];
     const chain = presetToEffects(presetSlug);
     if (!preset || !chain.length) return false;
     let ok = false;
     let blocked = false;
     runEdit((cur) => {
-      const track = cur.tracks.find((t) => t.id === trackId);
-      if (!track) return cur;
-      const existing = track.effects || [];
+      const existing = scopeEffects(cur, scope);
+      if (existing === null) return cur;
       if (!replace && existing.length + chain.length > MAX_EFFECTS_PER_TRACK) { blocked = true; return cur; }
       ok = true;
-      return {
-        ...cur,
-        tracks: cur.tracks.map((t) => (t.id === trackId ? { ...t, effects: replace ? chain : [...existing, ...chain] } : t)),
-      };
+      return withScopeEffects(cur, scope, replace ? chain : [...existing, ...chain]);
     });
     if (blocked) { fxLimitToast(); return false; }
     if (ok) {
@@ -473,40 +561,61 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
     return ok;
   }, [runEdit, fxLimitToast, toast]);
 
-  const removeEffect = useCallback((trackId, effectId) => {
+  const removeEffect = useCallback((scope, effectId) => {
     runEdit((cur) => {
-      const track = cur.tracks.find((t) => t.id === trackId);
-      if (!track || !(track.effects || []).some((e) => e.id === effectId)) return cur;
-      return {
-        ...cur,
-        tracks: cur.tracks.map((t) => (t.id === trackId ? { ...t, effects: (t.effects || []).filter((e) => e.id !== effectId) } : t)),
-      };
+      const effects = scopeEffects(cur, scope);
+      if (!effects || !effects.some((e) => e.id === effectId)) return cur;
+      return withScopeEffects(cur, scope, effects.filter((e) => e.id !== effectId));
     });
   }, [runEdit]);
 
-  const toggleEffectBypass = useCallback((trackId, effectId) => {
+  const toggleEffectBypass = useCallback((scope, effectId) => {
     runEdit((cur) => {
-      const track = cur.tracks.find((t) => t.id === trackId);
-      if (!track || !(track.effects || []).some((e) => e.id === effectId)) return cur;
-      return {
-        ...cur,
-        tracks: cur.tracks.map((t) => (t.id === trackId
-          ? { ...t, effects: (t.effects || []).map((e) => (e.id === effectId ? { ...e, bypass: !e.bypass } : e)) }
-          : t)),
-      };
+      const effects = scopeEffects(cur, scope);
+      if (!effects || !effects.some((e) => e.id === effectId)) return cur;
+      return withScopeEffects(cur, scope, effects.map((e) => (e.id === effectId ? { ...e, bypass: !e.bypass } : e)));
     });
   }, [runEdit]);
+
+  /**
+   * Update an effect's non-parameter settings (routing serial/parallel, parallel mix,
+   * sidechain source, built-in LFO or several params at once). Drags coalesce into one undo step.
+   */
+  const updateEffect = useCallback((scope, effectId, patch = {}) => {
+    const cur0 = docRef.current;
+    const fx0 = findScopeEffect(cur0, scope, effectId);
+    if (!fx0 || !patch || typeof patch !== 'object') return false;
+    const patchParams = patch.params && typeof patch.params === 'object' ? patch.params : null;
+    const candidate = normalizeEffectEntry({
+      ...fx0, ...patch, id: fx0.id,
+      params: patchParams ? { ...fx0.params, ...patchParams } : fx0.params,
+      lfo: Object.prototype.hasOwnProperty.call(patch, 'lfo') ? patch.lfo : fx0.lfo,
+    }, new Set());
+    if (!candidate) return false;
+    if (JSON.stringify(candidate) === JSON.stringify(fx0)) return false;
+    const key = `${scope}:${effectId}`;
+    const now = Date.now();
+    const last = lastFxPushRef.current;
+    if (last.key === key && now - last.t < 950) last.t = now;
+    else { pushHistory(); lastFxPushRef.current = { key, t: now }; }
+    patchDocLive((cur) => {
+      const effects = scopeEffects(cur, scope);
+      if (!effects || !effects.some((e) => e.id === effectId)) return cur;
+      return withScopeEffects(cur, scope, effects.map((e) => (e.id === effectId ? candidate : e)));
+    });
+    return true;
+  }, [patchDocLive, pushHistory]);
 
   /** Set one effect parameter (validated + clamped). Consecutive tweaks on the same pedal coalesce into one undo step. */
-  const setEffectParam = useCallback((trackId, effectId, paramSlug, value) => {
+  const setEffectParam = useCallback((scope, effectId, paramSlug, value) => {
     const cur0 = docRef.current;
-    const fx0 = cur0?.tracks.find((t) => t.id === trackId)?.effects?.find((e) => e.id === effectId);
+    const fx0 = findScopeEffect(cur0, scope, effectId);
     if (!fx0) return;
     const d = paramDef(fx0.slug, paramSlug);
     if (!d) return;
     const v = normalizeParamValue(d, value);
     if (fx0.params[paramSlug] === v) return;
-    const key = `${trackId}:${effectId}`;
+    const key = `${scope}:${effectId}`;
     const now = Date.now();
     const last = lastFxPushRef.current;
     if (last.key === key && now - last.t < 950) {
@@ -515,36 +624,351 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
       pushHistory();
       lastFxPushRef.current = { key, t: now };
     }
-    patchDocLive((cur) => ({
-      ...cur,
-      tracks: cur.tracks.map((t) => (t.id !== trackId ? t : {
-        ...t,
-        effects: (t.effects || []).map((e) => (e.id === effectId ? { ...e, params: { ...e.params, [paramSlug]: v } } : e)),
-      })),
-    }));
+    patchDocLive((cur) => {
+      const effects = scopeEffects(cur, scope);
+      if (!effects) return cur;
+      return withScopeEffects(cur, scope, effects.map((e) => (e.id === effectId ? { ...e, params: { ...e.params, [paramSlug]: v } } : e)));
+    });
   }, [patchDocLive, pushHistory]);
 
-  /** Move an effect inside the chain (drag reorder or accessible up/down buttons). */
-  const moveEffect = useCallback((trackId, from, to) => {
+  /** Move an effect inside a chain (drag reorder or accessible up/down buttons). */
+  const moveEffect = useCallback((scope, from, to) => {
     runEdit((cur) => {
-      const track = cur.tracks.find((t) => t.id === trackId);
-      if (!track) return cur;
-      const effects = track.effects || [];
-      if (from === to || from < 0 || to < 0 || from >= effects.length || to >= effects.length) return cur;
+      const effects = scopeEffects(cur, scope);
+      if (!effects || from === to || from < 0 || to < 0 || from >= effects.length || to >= effects.length) return cur;
       const next = effects.slice();
       const [moved] = next.splice(from, 1);
       next.splice(to, 0, moved);
-      return { ...cur, tracks: cur.tracks.map((t) => (t.id === trackId ? { ...t, effects: next } : t)) };
+      return withScopeEffects(cur, scope, next);
     });
   }, [runEdit]);
 
-  const clearTrackEffects = useCallback((trackId) => {
+  const clearTrackEffects = useCallback((scope) => {
     runEdit((cur) => {
-      const track = cur.tracks.find((t) => t.id === trackId);
-      if (!track || !(track.effects || []).length) return cur;
-      return { ...cur, tracks: cur.tracks.map((t) => (t.id === trackId ? { ...t, effects: [] } : t)) };
+      const effects = scopeEffects(cur, scope);
+      if (!effects || !effects.length) return cur;
+      return withScopeEffects(cur, scope, []);
     });
   }, [runEdit]);
+
+  /* ------------------------------------------------------------------ */
+  /* Mixer: pan, groups, buses, sends + tempo map + automation + settings */
+  /* ------------------------------------------------------------------ */
+
+  const setTrackPan = useCallback((trackId, pan) => {
+    const p = Math.round(Math.min(1, Math.max(-1, Number(pan) || 0)) * 100) / 100;
+    const cur0 = docRef.current;
+    const t0 = cur0?.tracks.find((t) => t.id === trackId);
+    if (!t0 || (t0.pan || 0) === p) return;
+    const now = Date.now();
+    const last = lastPanPushRef.current;
+    if (last.id === trackId && now - last.t < 900) last.t = now;
+    else { pushHistory(); lastPanPushRef.current = { id: trackId, t: now }; }
+    patchDocLive((cur) => ({ ...cur, tracks: cur.tracks.map((t) => (t.id === trackId ? { ...t, pan: p } : t)) }));
+  }, [patchDocLive, pushHistory]);
+
+  const setTrackGroup = useCallback((trackId, groupId) => {
+    runEdit((cur) => {
+      const groupOk = groupId === null || (cur.groups || []).some((g) => g.id === groupId);
+      if (!groupOk) return cur;
+      const track = cur.tracks.find((t) => t.id === trackId);
+      if (!track || (track.groupId || null) === groupId) return cur;
+      return { ...cur, tracks: cur.tracks.map((t) => (t.id === trackId ? { ...t, groupId } : t)) };
+    });
+  }, [runEdit]);
+
+  const setTrackOutput = useCallback((trackId, output) => {
+    runEdit((cur) => {
+      const out = output && output !== 'master' && (cur.buses || []).some((b) => b.id === output) ? output : 'master';
+      const track = cur.tracks.find((t) => t.id === trackId);
+      if (!track || (track.output || 'master') === out) return cur;
+      return { ...cur, tracks: cur.tracks.map((t) => (t.id === trackId ? { ...t, output: out } : t)) };
+    });
+  }, [runEdit]);
+
+  /** Set (or clear, at level 0) a track's post-fader aux send to a bus. Coalesced undo. */
+  const setTrackSend = useCallback((trackId, busId, level) => {
+    const cur0 = docRef.current;
+    const track0 = cur0?.tracks.find((t) => t.id === trackId);
+    if (!track0 || !(cur0.buses || []).some((b) => b.id === busId)) return;
+    const lv = Math.round(Math.min(1, Math.max(0, Number(level) || 0)) * 100) / 100;
+    const prev = (track0.sends || []).find((s) => s.busId === busId)?.level || 0;
+    if (prev === lv) return;
+    const key = `${trackId}:${busId}`;
+    const now = Date.now();
+    const last = lastSendPushRef.current;
+    if (last.key === key && now - last.t < 900) last.t = now;
+    else { pushHistory(); lastSendPushRef.current = { key, t: now }; }
+    patchDocLive((cur) => ({
+      ...cur,
+      tracks: cur.tracks.map((t) => {
+        if (t.id !== trackId) return t;
+        const rest = (t.sends || []).filter((s) => s.busId !== busId);
+        return { ...t, sends: lv > 0.005 ? [...rest, { busId, level: lv }] : rest };
+      }),
+    }));
+  }, [patchDocLive, pushHistory]);
+
+  const addGroup = useCallback((name) => {
+    const cur = docRef.current;
+    if (!cur) return null;
+    if ((cur.groups || []).length >= 32) { toast('Up to 32 track groups per project.', 'info'); return null; }
+    const group = {
+      id: uid('grp'), name: String(name || '').trim().slice(0, 40) || `Group ${(cur.groups || []).length + 1}`,
+      color: trackColorAt((cur.groups || []).length + 4), muted: false,
+    };
+    const next = runEdit((c) => ({ ...c, groups: [...(c.groups || []), group] }));
+    return next ? group : null;
+  }, [runEdit, toast]);
+
+  const renameGroup = useCallback((groupId, name) => {
+    const clean = String(name || '').trim().replace(/\s+/g, ' ').slice(0, 40);
+    if (!clean) return;
+    runEdit((cur) => {
+      const g = (cur.groups || []).find((x) => x.id === groupId);
+      if (!g || g.name === clean) return cur;
+      return { ...cur, groups: cur.groups.map((x) => (x.id === groupId ? { ...x, name: clean } : x)) };
+    });
+  }, [runEdit]);
+
+  const toggleGroupMute = useCallback((groupId) => {
+    runEdit((cur) => {
+      if (!(cur.groups || []).some((g) => g.id === groupId)) return cur;
+      return { ...cur, groups: cur.groups.map((g) => (g.id === groupId ? { ...g, muted: !g.muted } : g)) };
+    });
+  }, [runEdit]);
+
+  const deleteGroup = useCallback((groupId) => {
+    runEdit((cur) => {
+      if (!(cur.groups || []).some((g) => g.id === groupId)) return cur;
+      return {
+        ...cur,
+        groups: cur.groups.filter((g) => g.id !== groupId),
+        tracks: cur.tracks.map((t) => (t.groupId === groupId ? { ...t, groupId: null } : t)),
+      };
+    });
+  }, [runEdit]);
+
+  const addBus = useCallback((name) => {
+    const cur = docRef.current;
+    if (!cur) return null;
+    if ((cur.buses || []).length >= 24) { toast('Up to 24 buses per project.', 'info'); return null; }
+    const bus = {
+      id: uid('bus'), name: String(name || '').trim().slice(0, 40) || `Bus ${(cur.buses || []).length + 1}`,
+      color: trackColorAt((cur.buses || []).length + 2), volume: 0.85, pan: 0, muted: false, solo: false, effects: [],
+    };
+    const next = runEdit((c) => ({ ...c, buses: [...(c.buses || []), bus] }));
+    return next ? bus : null;
+  }, [runEdit, toast]);
+
+  /** Patch a bus (name/color/volume/pan/muted/solo). Continuous volume/pan drags coalesce into one undo step. */
+  const updateBus = useCallback((busId, patch = {}) => {
+    const cur0 = docRef.current;
+    const bus0 = (cur0?.buses || []).find((b) => b.id === busId);
+    if (!bus0 || !patch || typeof patch !== 'object') return;
+    const next = { ...bus0 };
+    if (patch.name !== undefined) next.name = String(patch.name).trim().slice(0, 40) || bus0.name;
+    if (patch.color !== undefined) next.color = patch.color;
+    if (patch.volume !== undefined) next.volume = Math.round(Math.min(1.5, Math.max(0, Number(patch.volume) || 0)) * 100) / 100;
+    if (patch.pan !== undefined) next.pan = Math.round(Math.min(1, Math.max(-1, Number(patch.pan) || 0)) * 100) / 100;
+    if (patch.muted !== undefined) next.muted = Boolean(patch.muted);
+    if (patch.solo !== undefined) next.solo = Boolean(patch.solo);
+    if (JSON.stringify(next) === JSON.stringify(bus0)) return;
+    const apply = (cur) => ({ ...cur, buses: (cur.buses || []).map((b) => (b.id === busId ? next : b)) });
+    const keys = Object.keys(patch);
+    const numericOnly = keys.every((k) => k === 'volume' || k === 'pan');
+    if (!numericOnly) { runEdit(apply); return; }
+    const key = `bus:${busId}:${keys.slice().sort().join(',')}`;
+    const now = Date.now();
+    const last = lastBusPushRef.current;
+    if (last.key === key && now - last.t < 900) last.t = now;
+    else { pushHistory(); lastBusPushRef.current = { key, t: now }; }
+    patchDocLive(apply);
+  }, [patchDocLive, pushHistory, runEdit]);
+
+  /** Delete a bus and route its tracks back to Master (also strips sends to it). */
+  const deleteBus = useCallback((busId) => {
+    runEdit((cur) => {
+      if (!(cur.buses || []).some((b) => b.id === busId)) return cur;
+      return {
+        ...cur,
+        buses: cur.buses.filter((b) => b.id !== busId),
+        tracks: cur.tracks.map((t) => ({
+          ...t,
+          output: t.output === busId ? 'master' : t.output,
+          sends: (t.sends || []).filter((snd) => snd.busId !== busId),
+        })),
+      };
+    });
+  }, [runEdit]);
+
+  /* ---- Tempo map + time signature ---- */
+
+  const setTimeSignature = useCallback((num, den) => {
+    runEdit((cur) => {
+      const sig = normalizeTimeSignature({ num, den });
+      const prev = normalizeTimeSignature(cur.timeSignature);
+      if (sig.num === prev.num && sig.den === prev.den) return cur;
+      return { ...cur, timeSignature: sig };
+    });
+  }, [runEdit]);
+
+  /**
+   * Add or update a tempo change at `time` seconds (time 0 edits the base BPM).
+   * `gradual` ramps from the previous tempo across the preceding interval.
+   */
+  const setTempoPoint = useCallback((time, bpm, { gradual = false } = {}) => {
+    const t = round3(Math.max(0, Number(time) || 0));
+    const v = Math.round(Math.min(MAX_BPM, Math.max(MIN_BPM, Number(bpm) || 92)));
+    let limited = false;
+    const next = runEdit((cur) => {
+      let draft;
+      if (t < 0.05) {
+        if (cur.bpm === v) return cur;
+        draft = { ...cur, bpm: v, tempoMap: normalizeTempoMap(cur.tempoMap, v) };
+      } else {
+        const list = cur.tempoMap || [];
+        const existing = list.find((p) => Math.abs(p.time - t) < 0.02);
+        let points;
+        if (existing) {
+          points = list.map((p) => (p.id === existing.id ? { ...p, bpm: v, gradual: Boolean(gradual) } : p));
+        } else if (list.length >= MAX_TEMPO_POINTS) {
+          limited = true;
+          return cur;
+        } else {
+          points = [...list, { id: uid('tempo'), time: t, bpm: v, gradual: Boolean(gradual) }];
+        }
+        const tempoMap = normalizeTempoMap(points, cur.bpm);
+        if (JSON.stringify(tempoMap) === JSON.stringify(cur.tempoMap)) return cur;
+        draft = { ...cur, tempoMap };
+      }
+      return rescaleFollowClips(cur, draft);
+    });
+    if (limited) toast(`Up to ${MAX_TEMPO_POINTS} tempo changes per project.`, 'info');
+    return Boolean(next);
+  }, [runEdit, toast]);
+
+  const updateTempoPoint = useCallback((pointId, patch = {}) => {
+    runEdit((cur) => {
+      const pt = (cur.tempoMap || []).find((p) => p.id === pointId);
+      if (!pt) return cur;
+      const merged = { ...pt };
+      if (patch.bpm !== undefined) merged.bpm = Math.round(Math.min(MAX_BPM, Math.max(MIN_BPM, Number(patch.bpm) || pt.bpm)));
+      if (patch.gradual !== undefined) merged.gradual = Boolean(patch.gradual);
+      if (patch.time !== undefined) merged.time = round3(Math.max(0.05, Number(patch.time) || pt.time));
+      const tempoMap = normalizeTempoMap((cur.tempoMap || []).map((p) => (p.id === pointId ? merged : p)), cur.bpm);
+      if (JSON.stringify(tempoMap) === JSON.stringify(cur.tempoMap)) return cur;
+      return rescaleFollowClips(cur, { ...cur, tempoMap });
+    });
+  }, [runEdit]);
+
+  const removeTempoPoint = useCallback((pointId) => {
+    runEdit((cur) => {
+      if (!(cur.tempoMap || []).some((p) => p.id === pointId)) return cur;
+      const tempoMap = normalizeTempoMap((cur.tempoMap || []).filter((p) => p.id !== pointId), cur.bpm);
+      return rescaleFollowClips(cur, { ...cur, tempoMap });
+    });
+  }, [runEdit]);
+
+  /* ---- Automation lanes (volume / pan / effect parameter) ---- */
+
+  /** Add an automation lane to a track (or return the existing lane's id). */
+  const addAutomationLane = useCallback((trackId, opts = {}) => {
+    const target = ['volume', 'pan', 'effect'].includes(opts.target) ? opts.target : 'volume';
+    const effectId = target === 'effect' ? (opts.effectId || null) : null;
+    const param = target === 'effect' ? (opts.param || null) : null;
+    let laneId = null;
+    let limitHit = false;
+    let invalid = false;
+    runEdit((cur) => {
+      const track = cur.tracks.find((t) => t.id === trackId);
+      if (!track) return cur;
+      const lanes = track.automation || [];
+      const existing = lanes.find((l) => l.target === target
+        && (target !== 'effect' || (l.effectId === effectId && l.param === param)));
+      if (existing) { laneId = existing.id; return cur; }
+      if (lanes.length >= MAX_AUTOMATION_LANES) { limitHit = true; return cur; }
+      if (target === 'effect') {
+        const fx = (track.effects || []).find((e) => e.id === effectId);
+        const def = fx ? paramDef(fx.slug, param) : null;
+        if (!fx || !def || def.kind !== 'float') { invalid = true; return cur; }
+      }
+      const lane = { id: uid('auto'), target, ...(target === 'effect' ? { effectId, param } : {}), points: [] };
+      laneId = lane.id;
+      return { ...cur, tracks: cur.tracks.map((t) => (t.id === trackId ? { ...t, automation: [...lanes, lane] } : t)) };
+    });
+    if (limitHit) toast(`Up to ${MAX_AUTOMATION_LANES} automation lanes per track.`, 'info');
+    else if (invalid) toast('Only continuous effect parameters can be automated.', 'info');
+    return laneId;
+  }, [runEdit, toast]);
+
+  /** Add or move an automation point (time in seconds, value in the lane's own units). */
+  const setAutomationPoint = useCallback((trackId, laneId, time, value) => {
+    runEdit((cur) => {
+      const track = cur.tracks.find((t) => t.id === trackId);
+      const lane = (track?.automation || []).find((l) => l.id === laneId);
+      if (!track || !lane) return cur;
+      const t = round3(Math.max(0, Number(time) || 0));
+      const v = clampAutomationValue(lane.target, value);
+      const next = upsertAutomationPoint(lane, t, v, 0.02);
+      if (JSON.stringify(next.points) === JSON.stringify(lane.points)) return cur;
+      return {
+        ...cur,
+        tracks: cur.tracks.map((tr) => (tr.id === trackId
+          ? { ...tr, automation: (tr.automation || []).map((l) => (l.id === laneId ? next : l)) }
+          : tr)),
+      };
+    });
+  }, [runEdit]);
+
+  const removeAutomationPoint = useCallback((trackId, laneId, pointId) => {
+    runEdit((cur) => {
+      const track = cur.tracks.find((t) => t.id === trackId);
+      const lane = (track?.automation || []).find((l) => l.id === laneId);
+      if (!track || !lane || !(lane.points || []).some((p) => p.id === pointId)) return cur;
+      const next = removeAutoPoint(lane, pointId);
+      return {
+        ...cur,
+        tracks: cur.tracks.map((tr) => (tr.id === trackId
+          ? { ...tr, automation: (tr.automation || []).map((l) => (l.id === laneId ? next : l)) }
+          : tr)),
+      };
+    });
+  }, [runEdit]);
+
+  const removeAutomationLane = useCallback((trackId, laneId) => {
+    runEdit((cur) => {
+      const track = cur.tracks.find((t) => t.id === trackId);
+      if (!track || !(track.automation || []).some((l) => l.id === laneId)) return cur;
+      return {
+        ...cur,
+        tracks: cur.tracks.map((tr) => (tr.id === trackId
+          ? { ...tr, automation: (tr.automation || []).filter((l) => l.id !== laneId) }
+          : tr)),
+      };
+    });
+  }, [runEdit]);
+
+  /** Update persisted audio/export settings. Continuous sliders coalesce into one undo step. */
+  const updateSettings = useCallback((patch = {}) => {
+    if (!patch || typeof patch !== 'object') return;
+    const keys = Object.keys(patch);
+    if (!keys.length) return;
+    if (patch.language !== undefined) storeLanguage(patch.language);
+    const apply = (cur) => {
+      const next = normalizeSettings({ ...(cur.settings || {}), ...patch });
+      if (JSON.stringify(next) === JSON.stringify(cur.settings)) return cur;
+      return { ...cur, settings: next };
+    };
+    const numericOnly = keys.every((k) => ['metronomeLevel', 'countInBars', 'punchInTime', 'punchOutTime'].includes(k));
+    if (!numericOnly) { runEdit(apply); return; }
+    const key = keys.slice().sort().join(',');
+    const now = Date.now();
+    const last = lastSettingsPushRef.current;
+    if (last.key === key && now - last.t < 900) last.t = now;
+    else { pushHistory(); lastSettingsPushRef.current = { key, t: now }; }
+    patchDocLive(apply);
+  }, [patchDocLive, pushHistory, runEdit]);
 
   /* ------------------------------------------------------------------ */
   /* Virtual instrument tracks + controls                                */
@@ -831,8 +1255,8 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
   }, [patchDocLive]);
 
   const setBpm = useCallback((value) => {
-    const bpm = Math.round(Math.min(240, Math.max(40, Number(value) || 92)));
-    runEdit((cur) => (cur.bpm === bpm ? cur : { ...cur, bpm }));
+    const bpm = Math.round(Math.min(MAX_BPM, Math.max(MIN_BPM, Number(value) || 92)));
+    runEdit((cur) => (cur.bpm === bpm ? cur : rescaleFollowClips(cur, { ...cur, bpm })));
   }, [runEdit]);
 
   const commitBpm = useCallback(() => {
@@ -1046,6 +1470,309 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
       toast('Clip split at the playhead', 'success');
     }
   }, [playheadRef, runEdit, toast]);
+
+  /* ------------------------------------------------------------------ */
+  /* Non-destructive clip tools: gain, stretch, pitch, follow-tempo,      */
+  /* normalize, auto split, loop browser, MIDI import/export              */
+  /* ------------------------------------------------------------------ */
+
+  /**
+   * Update an audio clip's non-destructive playback tools:
+   * gain (0-4×), timeStretch (0.25-4× speed, pitch preserved), pitchShift (-24..+24 st),
+   * followTempo + origBpm (loop follows song tempo). Changing stretch/origBpm rescales the
+   * clip's timeline length so the same source audio still fills it. Coalesced undo.
+   */
+  const updateClipAudio = useCallback((clipId, patch = {}) => {
+    const cur0 = docRef.current;
+    const clip0 = cur0?.clips.find((c) => c.id === clipId);
+    if (!cur0 || !clip0 || clip0.kind === 'midi' || !patch || typeof patch !== 'object') return false;
+    const bpmAtClip = bpmAtTime(cur0, clip0.start) || cur0.bpm || 92;
+    const oldTs = Math.min(4, Math.max(0.25, Number(clip0.timeStretch) || 1));
+    const oldFollow = Boolean(clip0.followTempo) && Number(clip0.origBpm) > 0;
+    const oldOrig = oldFollow ? Number(clip0.origBpm) : 0;
+    const changes = {};
+    let dur = Number(clip0.duration) || MIN_CLIP;
+    if (patch.gain !== undefined) {
+      const g = Math.round(Math.min(4, Math.max(0, Number(patch.gain) || 0)) * 100) / 100;
+      if (g !== (Number(clip0.gain ?? 1))) changes.gain = g;
+    }
+    if (patch.pitchShift !== undefined) {
+      const p = Math.round(Math.min(24, Math.max(-24, Number(patch.pitchShift) || 0)) * 100) / 100;
+      if (p !== (Number(clip0.pitchShift) || 0)) changes.pitchShift = p;
+    }
+    if (patch.timeStretch !== undefined) {
+      const ts = Math.round(Math.min(4, Math.max(0.25, Number(patch.timeStretch) || 1)) * 100) / 100;
+      if (Math.abs(ts - oldTs) > 0.001) { changes.timeStretch = ts; dur *= oldTs / ts; }
+    }
+    const wantFollow = patch.followTempo !== undefined ? Boolean(patch.followTempo) : oldFollow;
+    let origBpm = patch.origBpm !== undefined
+      ? Math.round(Math.min(240, Math.max(40, Number(patch.origBpm) || bpmAtClip)))
+      : (oldOrig || Math.round(Math.min(240, Math.max(40, bpmAtClip))));
+    if (!wantFollow) {
+      if (oldFollow) {
+        if (oldOrig > 0 && bpmAtClip > 0) dur *= bpmAtClip / oldOrig;
+        changes.followTempo = false;
+        if (patch.origBpm !== undefined) changes.origBpm = origBpm;
+      } else if (patch.followTempo !== undefined || patch.origBpm !== undefined) {
+        changes.followTempo = false;
+        if (patch.origBpm !== undefined) changes.origBpm = origBpm;
+      }
+    } else {
+      if (!oldFollow) {
+        origBpm = patch.origBpm !== undefined ? origBpm : Math.round(Math.min(240, Math.max(40, bpmAtClip)));
+        changes.followTempo = true;
+        changes.origBpm = origBpm;
+      } else {
+        if (origBpm !== oldOrig && oldOrig > 0) dur *= origBpm / oldOrig;
+        if (dur !== clip0.duration) changes.duration = round3(Math.min(1800, Math.max(MIN_CLIP, dur)));
+        if (origBpm !== oldOrig) changes.origBpm = origBpm;
+        if (dur === clip0.duration && origBpm !== oldOrig) changes.origBpm = origBpm;
+      }
+    }
+    if (patch.timeStretch !== undefined || changes.followTempo !== undefined || patch.origBpm !== undefined) {
+      const d = round3(Math.min(1800, Math.max(MIN_CLIP, dur)));
+      if (d !== clip0.duration) changes.duration = d;
+    }
+    // Drop no-op keys.
+    for (const k of Object.keys(changes)) {
+      const a = changes[k]; const b = k === 'gain' ? Number(clip0.gain ?? 1) : k === 'timeStretch' ? oldTs : k === 'pitchShift' ? (Number(clip0.pitchShift) || 0) : k === 'followTempo' ? Boolean(clip0.followTempo) : k === 'origBpm' ? (Number(clip0.origBpm) || 0) : clip0.duration;
+      if (a === b) delete changes[k];
+    }
+    const keys = Object.keys(changes);
+    if (!keys.length) return false;
+    const key = `${clipId}:${keys.sort().join(',')}`;
+    const now = Date.now();
+    const last = lastClipAudioPushRef.current;
+    if (last.key === key && now - last.t < 900) last.t = now;
+    else { pushHistory(); lastClipAudioPushRef.current = { key, t: now }; }
+    patchDocLive((c) => ({ ...c, clips: c.clips.map((x) => (x.id === clipId ? { ...x, ...changes } : x)) }));
+    return true;
+  }, [patchDocLive, pushHistory]);
+
+  /** Peak-normalise a clip toward -1 dBFS (uses clip gain, or re-encodes very quiet audio). */
+  const normalizeClip = useCallback(async (clipId) => {
+    const cur = docRef.current;
+    const clip = cur?.clips.find((c) => c.id === clipId);
+    if (!cur || !clip || clip.kind === 'midi' || !clip.audioUrl) return false;
+    try {
+      let buffer = peekBuffer(clip.audioUrl);
+      if (!buffer) buffer = await loadAudioBuffer(clip.audioUrl);
+      if (!buffer) throw new Error('Could not load this clip’s audio.');
+      const channels = [];
+      for (let ch = 0; ch < buffer.numberOfChannels; ch++) channels.push(buffer.getChannelData(ch));
+      const currentGain = Math.min(4, Math.max(0.01, Number(clip.gain ?? 1) || 1));
+      const { gain: norm } = normalizeGain(channels, -1);
+      const targetGain = norm * currentGain;
+      if (targetGain <= 4 + 1e-6) {
+        const g = Math.round(Math.min(4, Math.max(0.01, targetGain)) * 100) / 100;
+        runEdit((c) => (c.clips.some((x) => x.id === clipId) ? { ...c, clips: c.clips.map((x) => (x.id === clipId ? { ...x, gain: g } : x)) } : c));
+        toast(`Clip normalized — peak lifted to about −1 dBFS (clip gain ×${g})`, 'success');
+        return true;
+      }
+      // Extremely quiet material: re-encode the boosted audio itself so gain stays within 4×.
+      const boosted = channels.map((d) => {
+        const out = new Float32Array(d.length);
+        for (let i = 0; i < d.length; i++) out[i] = Math.max(-1, Math.min(1, d[i] * targetGain));
+        return out;
+      });
+      const bytes = encodeWavPCM(boosted, buffer.sampleRate, { bitDepth: 16 });
+      const blob = new Blob([bytes], { type: 'audio/wav' });
+      const decoded = await decodeBlob(blob);
+      const uploaded = await uploadAudioBlob(blob, { filename: `normalized-${safeFileName(clip.name, 'clip')}.wav`, duration: decoded.duration, kind: 'clip' });
+      cacheBuffer(uploaded.url, decoded);
+      const peaks = computePeaks(decoded, 380);
+      runEdit((c) => (c.clips.some((x) => x.id === clipId) ? {
+        ...c,
+        clips: c.clips.map((x) => (x.id === clipId
+          ? { ...x, audioUrl: uploaded.url, gain: 1, peaks, sourceDuration: round3(Math.max(Number(x.sourceDuration) || 0, decoded.duration)) }
+          : x)),
+      } : c));
+      toast('Clip normalized to −1 dBFS (boosted audio re-encoded)', 'success');
+      return true;
+    } catch (err) {
+      toast(err?.message || 'Could not normalize this clip.', 'error');
+      return false;
+    }
+  }, [runEdit, toast]);
+
+  /** Detect transients/onsets inside a clip and cut it into separate clips at each one. */
+  const autoSplitClip = useCallback(async (clipId) => {
+    const cur0 = docRef.current;
+    const clip0 = cur0?.clips.find((c) => c.id === clipId);
+    if (!cur0 || !clip0 || clip0.kind === 'midi' || !clip0.audioUrl) return null;
+    try {
+      let buffer = peekBuffer(clip0.audioUrl);
+      if (!buffer) buffer = await loadAudioBuffer(clip0.audioUrl);
+      if (!buffer) throw new Error('Could not load this clip’s audio.');
+      const channels = [];
+      for (let ch = 0; ch < buffer.numberOfChannels; ch++) channels.push(buffer.getChannelData(ch));
+      const cur = docRef.current;
+      const clip = cur?.clips.find((c) => c.id === clipId);
+      if (!cur || !clip) return null;
+      const bpmAtClip = bpmAtTime(cur, clip.start) || cur.bpm || 92;
+      const rate = clipStretchRate(clip, bpmAtClip);
+      const srcStart = Math.max(0, Number(clip.offset) || 0);
+      const srcEnd = Math.min(buffer.duration, srcStart + clip.duration * rate);
+      const onsets = detectOnsets(channels, buffer.sampleRate, { start: srcStart, end: srcEnd, sensitivity: 1.0, minGap: 0.12 });
+      const minGapTl = Math.max(MIN_CLIP, 0.12);
+      const points = [];
+      for (const o of onsets) {
+        const tl = clip.start + (o - srcStart) / rate;
+        if (tl < clip.start + minGapTl || tl > clip.start + clip.duration - minGapTl) continue;
+        if (points.length && tl - points[points.length - 1].tl < minGapTl) continue;
+        points.push({ tl, src: o });
+      }
+      if (!points.length) {
+        toast('Auto Split found no clear transients inside this clip — trim it tighter or split manually at the playhead.', 'info');
+        return null;
+      }
+      if (cur.clips.length + points.length > MAX_CLIPS) { toast('This project has reached its clip limit.', 'error'); return null; }
+      const parts = [];
+      const cuts = [
+        ...points.map((p) => ({ tl: p.tl })),
+        { tl: clip.start + clip.duration },
+      ];
+      let prevTl = clip.start;
+      for (const cut of cuts) {
+        const len = round3(cut.tl - prevTl);
+        if (len < MIN_CLIP) continue;
+        parts.push({
+          ...clip, ...(parts.length === 0 ? {} : { id: uid('clip') }),
+          name: `${clip.name} ${parts.length + 1}`.slice(0, 60),
+          start: round3(prevTl), offset: round3(clip.offset + (prevTl - clip.start) * rate), duration: len,
+        });
+        prevTl = cut.tl;
+      }
+      if (parts.length < 2) { toast('Auto Split could not find a clean cut point inside this clip.', 'info'); return null; }
+      const created = parts.slice(1);
+      runEdit((c) => (c.clips.some((x) => x.id === clipId)
+        ? { ...c, clips: [...c.clips.map((x) => (x.id === clipId ? parts[0] : x)), ...created] }
+        : c));
+      setSelectedClipId(created[0]?.id || parts[0].id);
+      setSelectedTrackId(parts[0].trackId);
+      toast(`Auto Split cut “${clip.name}” into ${parts.length} clips on detected transients`, 'success');
+      return parts;
+    } catch (err) {
+      toast(err?.message || 'Could not analyze this clip for splitting.', 'error');
+      return null;
+    }
+  }, [runEdit, toast]);
+
+  /** Render a built-in loop, upload it and drop a follow-tempo clip on a "Loops" track. */
+  const insertLoop = useCallback(async (loopId, { startAt = null } = {}) => {
+    const cur = docRef.current;
+    if (!cur) return null;
+    if (cur.clips.length >= MAX_CLIPS) { toast('This project has reached its clip limit.', 'error'); return null; }
+    const def = getLoop(loopId);
+    if (!def) return null;
+    try {
+      try { await resumeAudio(); } catch { /* decoding works while suspended */ }
+      const r = renderLoopWav(loopId);
+      const blob = new Blob([r.bytes], { type: 'audio/wav' });
+      const uploaded = await uploadAudioBlob(blob, { filename: `${def.id}.wav`, duration: r.duration, kind: 'clip' });
+      let buffer = null;
+      try { buffer = await decodeBlob(blob); cacheBuffer(uploaded.url, buffer); } catch { /* peaks stay empty */ }
+      const fresh = docRef.current || cur;
+      if (fresh.clips.length >= MAX_CLIPS) { toast('This project has reached its clip limit.', 'error'); return null; }
+      const start = round3(Math.max(0, startAt == null ? playheadRef.current : Number(startAt) || 0));
+      const bpmNow = bpmAtTime(fresh, start) || fresh.bpm || 92;
+      const origBpm = def.bpm || Math.round(bpmNow);
+      // Clip length at the project's tempo so the loop still fills its original bars.
+      const duration = round3(Math.max(MIN_CLIP, r.duration * (origBpm / (bpmNow || origBpm))));
+      let tracks = fresh.tracks;
+      let track = tracks.find((t) => t.type !== 'instrument' && t.name.toLowerCase() === 'loops');
+      if (!track) {
+        if (tracks.length >= MAX_TRACKS) { toast(`All ${MAX_TRACKS} tracks are in use.`, 'error'); return null; }
+        track = makeTrack(fresh, 'Loops');
+        tracks = [...tracks, track];
+      }
+      const clip = {
+        id: uid('clip'), trackId: track.id, name: def.name, audioUrl: uploaded.url, start, offset: 0,
+        duration, sourceDuration: round3(r.duration), peaks: buffer ? computePeaks(buffer, 380) : [],
+        kind: 'loop', gain: 1, timeStretch: 1, pitchShift: 0, followTempo: true, origBpm,
+      };
+      const next = { ...fresh, tracks, clips: [...fresh.clips, clip] };
+      pushHistory();
+      docRef.current = next;
+      setDoc(next);
+      setSelectedClipId(clip.id);
+      setSelectedTrackId(track.id);
+      toast(`Added “${def.name}” loop (${def.genre} · ${def.bpm} BPM) — it follows your project tempo`, 'success');
+      return clip;
+    } catch (err) {
+      toast(err?.message || 'Could not add that loop.', 'error');
+      return null;
+    }
+  }, [playheadRef, pushHistory, toast]);
+
+  /** Import a Standard MIDI File: one instrument track + clip per MIDI track with notes. */
+  const importMidiFile = useCallback(async (file, { startAt = null } = {}) => {
+    const cur = docRef.current;
+    if (!cur) return null;
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const parsed = parseMidi(bytes, { fallbackBpm: cur.bpm });
+      const withNotes = (parsed.tracks || []).filter((t) => t.notes?.length);
+      if (!withNotes.length) { toast('That MIDI file has no notes to import.', 'info'); return null; }
+      if (cur.clips.length + withNotes.length > MAX_CLIPS) { toast('This project has reached its clip limit.', 'error'); return null; }
+      if (cur.tracks.length + withNotes.length > MAX_TRACKS) { toast(`A project can have up to ${MAX_TRACKS} tracks.`, 'info'); return null; }
+      const base = round3(Math.max(0, startAt == null ? playheadRef.current : Number(startAt) || 0));
+      const fileBpm = parsed.bpm > 0 ? parsed.bpm : cur.bpm;
+      const timeScale = fileBpm / (cur.bpm || 92);
+      const ins = getInstrument(DEFAULT_INSTRUMENT_ID);
+      const newTracks = [];
+      const newClips = [];
+      for (let i = 0; i < withNotes.length; i++) {
+        const tr = withNotes[i];
+        const track = makeInstrumentTrack({ ...cur, tracks: [...cur.tracks, ...newTracks] }, ins.id);
+        if (tr.name) track.name = String(tr.name).trim().slice(0, 40) || track.name;
+        const scaled = tr.notes.map((n) => ({
+          midi: n.midi, velocity: n.velocity,
+          start: (Number(n.start) || 0) * timeScale,
+          duration: Math.max(0.03, (Number(n.duration) || 0.1) * timeScale),
+        }));
+        let end = 0;
+        for (const n of scaled) end = Math.max(end, n.start + n.duration);
+        const duration = round3(Math.max(MIN_CLIP, end + 0.05));
+        const notes = normalizeMidiNotes(scaled, duration);
+        newTracks.push(track);
+        newClips.push({
+          id: uid('clip'), trackId: track.id, name: `${tr.name || `MIDI ${i + 1}`} clip`.slice(0, 60),
+          kind: 'midi', start: base, duration, notes,
+        });
+      }
+      const next = { ...cur, tracks: [...cur.tracks, ...newTracks], clips: [...cur.clips, ...newClips] };
+      pushHistory();
+      docRef.current = next;
+      setDoc(next);
+      setSelectedTrackId(newTracks[newTracks.length - 1].id);
+      setSelectedClipId(newClips[newClips.length - 1].id);
+      const totalNotes = newClips.reduce((a, c) => a + c.notes.length, 0);
+      toast(`Imported ${newClips.length} MIDI track${newClips.length === 1 ? '' : 's'} (${totalNotes} notes) from “${file.name}”`, 'success');
+      return newClips;
+    } catch (err) {
+      toast(err?.message || 'Could not read that MIDI file.', 'error');
+      return null;
+    }
+  }, [playheadRef, pushHistory, toast]);
+
+  /** Export every MIDI clip as a Standard MIDI File (.mid). */
+  const exportMidiFile = useCallback(() => {
+    const cur = docRef.current;
+    if (!cur) return false;
+    const midiClips = cur.clips.filter((c) => c.kind === 'midi' && c.notes?.length);
+    if (!midiClips.length) { toast('No MIDI notes to export yet.', 'info'); return false; }
+    const tracks = cur.tracks.filter((t) => midiClips.some((c) => c.trackId === t.id)).map((t, i) => ({
+      name: t.name, channel: i % 16,
+      notes: midiClips.filter((c) => c.trackId === t.id).flatMap((c) => c.notes.map((n) => ({
+        midi: n.midi, start: c.start + n.start, duration: n.duration, velocity: n.velocity,
+      }))),
+    }));
+    const bytes = encodeMidi({ tracks, bpm: cur.bpm, timeSignature: cur.timeSignature, name: cur.title });
+    downloadBlob(new Blob([bytes], { type: 'audio/midi' }), `${safeFileName(cur.title, 'bandlab')}.mid`);
+    toast('MIDI file exported (.mid)', 'success');
+    return true;
+  }, [toast]);
 
   /* ------------------------------------------------------------------ */
   /* Import audio files                                                  */
@@ -1343,29 +2070,197 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
   /* Mixdown + Publish                                                   */
   /* ------------------------------------------------------------------ */
 
-  const handleMixdown = useCallback(async () => {
+  /** Export one rendered file per audible track (+ master mix) as a ZIP — follows the chosen format/depth/rate. */
+  const handleStemsExport = useCallback(async (overrides = {}) => {
     const cur = docRef.current;
-    if (!cur || mixingRef.current) return;
-    if (!cur.clips.length) { toast('Add some audio to the timeline before mixing down.', 'error'); return; }
+    if (!cur || mixingRef.current) return false;
+    if (!cur.clips.length) { toast('Add some audio to the timeline before exporting stems.', 'error'); return false; }
     mixingRef.current = true;
     setMixing(true);
     try {
-      try { await resumeAudio(); } catch { /* offline render does not need resumed context */ }
-      const mix = await renderMix(cur.tracks, cur.clips, { bpm: cur.bpm });
-      const filename = `${safeFileName(cur.title, 'bandlab-mix')} - Mix.wav`;
-      const url = URL.createObjectURL(mix.blob);
-      const a = document.createElement('a');
-      a.href = url; a.download = filename; a.rel = 'noopener';
-      document.body.appendChild(a); a.click();
-      setTimeout(() => { try { a.remove(); } catch { /* noop */ } URL.revokeObjectURL(url); }, 5000);
-      toast(`Mixdown exported as “${filename}” (${(mix.blob.size / 1048576).toFixed(1)} MB WAV)`, 'success');
+      try { await resumeAudio(); } catch { /* offline render */ }
+      const opts = resolveExportOptions(cur.settings, { ...(overrides || {}), stems: false });
+      const baseOpts = {
+        bpm: cur.bpm, resolveBuffer: loadAudioBuffer, timeSignature: cur.timeSignature, tempoMap: cur.tempoMap,
+        masterEffects: cur.masterEffects, buses: cur.buses, groups: cur.groups, settings: cur.settings,
+      };
+      const anySolo = cur.tracks.some((t) => t.solo && !t.muted);
+      const mutedGroups = new Set((cur.groups || []).filter((g) => g.muted).map((g) => g.id));
+      const audible = cur.tracks.filter((t) => !t.muted && !(t.groupId && mutedGroups.has(t.groupId)) && (!anySolo || t.solo));
+      const stemFiles = [];
+      let count = 0; let skipped = 0;
+      try {
+        const full = await renderMix(cur.tracks, cur.clips, { ...baseOpts, sampleRate: opts.sampleRate });
+        const enc = encodeMixBuffer(full.buffer, opts);
+        stemFiles.push({ name: '00-Master', ext: enc.ext, bytes: enc.bytes });
+      } catch (err) { console.warn('[stems] master render failed', err); }
+      for (let i = 0; i < audible.length; i++) {
+        const track = audible[i];
+        if (!cur.clips.some((c) => c.trackId === track.id)) { skipped += 1; continue; }
+        try {
+          const mix = await renderMix(cur.tracks, cur.clips, {
+            ...baseOpts, masterEffects: [], sampleRate: opts.sampleRate, onlyTrackIds: new Set([track.id]), ignoreMute: true,
+          });
+          const enc = encodeMixBuffer(mix.buffer, opts);
+          stemFiles.push({ name: `${String(i + 1).padStart(2, '0')}-${track.name}`, ext: enc.ext, bytes: enc.bytes });
+          count += 1;
+        } catch (err) { skipped += 1; console.warn('[stems] skipped', track.name, err); }
+      }
+      if (!stemFiles.length) throw new Error('No audible tracks could be rendered for stems.');
+      const zip = buildStemsZip(stemFiles);
+      const filename = `${safeFileName(cur.title, 'bandlab')} - Stems.zip`;
+      downloadBlob(new Blob([zip], { type: 'application/zip' }), filename);
+      toast(`Stems exported: ${filename} — master + ${count} track stem${count === 1 ? '' : 's'} (${exportLabel(opts)})${skipped ? `, ${skipped} skipped` : ''}`, 'success');
+      return true;
     } catch (err) {
-      toast(err?.message || 'Could not render the mix. Check your clips and try again.', 'error');
+      toast(err?.message || 'Could not render stems.', 'error');
+      return false;
     } finally {
       mixingRef.current = false;
       setMixing(false);
     }
   }, [toast]);
+
+  /**
+   * Render the full project (audio + MIDI instruments, AutoPitch, effects, buses,
+   * automation, LFOs, tempo map) and download it in the selected format:
+   * WAV (16/24/32-bit PCM or 32/64-bit float) or AIFF, 44.1 / 48 / 96 / 192 kHz.
+   */
+  const handleMixdown = useCallback(async (overrides = {}) => {
+    const cur = docRef.current;
+    if (!cur || mixingRef.current) return null;
+    if (!cur.clips.length) { toast('Add some audio to the timeline before mixing down.', 'error'); return null; }
+    if (overrides && overrides.stems) return handleStemsExport(overrides);
+    mixingRef.current = true;
+    setMixing(true);
+    try {
+      try { await resumeAudio(); } catch { /* offline render does not need resumed context */ }
+      const opts = resolveExportOptions(cur.settings, overrides);
+      const mix = await renderMix(cur.tracks, cur.clips, {
+        bpm: cur.bpm, resolveBuffer: loadAudioBuffer, timeSignature: cur.timeSignature, tempoMap: cur.tempoMap,
+        masterEffects: cur.masterEffects, buses: cur.buses, groups: cur.groups, settings: cur.settings, sampleRate: opts.sampleRate,
+      });
+      const enc = encodeMixBuffer(mix.buffer, opts);
+      const filename = `${safeFileName(cur.title, 'bandlab-mix')} - Mix.${enc.ext}`;
+      downloadBlob(enc.blob, filename);
+      toast(`Mixdown exported as “${filename}” (${enc.label} · ${(enc.blob.size / 1048576).toFixed(1)} MB)`, 'success');
+      return enc.options;
+    } catch (err) {
+      toast(err?.message || 'Could not render the mix. Check your clips and try again.', 'error');
+      return null;
+    } finally {
+      mixingRef.current = false;
+      setMixing(false);
+    }
+  }, [handleStemsExport, toast]);
+
+  /** Bundle the project document + every uploaded audio file into a .blproj ZIP. */
+  const exportProject = useCallback(async () => {
+    const cur = docRef.current;
+    if (!cur) return false;
+    try {
+      const audioFiles = await fetchProjectAudio(cur);
+      const { zip } = buildProjectBundle({ title: cur.title, data: docData(cur) }, audioFiles);
+      const filename = `${safeFileName(cur.title, 'bandlab-project')}.blproj`;
+      downloadBlob(new Blob([zip], { type: 'application/zip' }), filename);
+      toast(`Project exported as “${filename}” — ${audioFiles.length} audio file${audioFiles.length === 1 ? '' : 's'} bundled`, 'success');
+      return true;
+    } catch (err) {
+      toast(err?.message || 'Could not export the project file.', 'error');
+      return false;
+    }
+  }, [toast]);
+
+  /** Import a .blproj bundle: re-upload its audio, remap clip URLs and replace the project (undoable). */
+  const importProjectFile = useCallback(async (file) => {
+    const cur = docRef.current;
+    if (!cur || !file) return false;
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const bundle = parseProjectBundle(bytes);
+      const urlMap = new Map();
+      let uploadedCount = 0;
+      for (const asset of bundle.assets || []) {
+        try {
+          const name = String(asset.name || 'audio.wav').split('/').pop() || 'audio.wav';
+          const blob = new Blob([asset.data], { type: 'application/octet-stream' });
+          const up = await uploadAudioBlob(blob, { filename: name, duration: 0, kind: 'clip' });
+          urlMap.set(asset.url, up.url);
+          uploadedCount += 1;
+        } catch { /* skip unreadable asset */ }
+      }
+      const remapped = remapProjectAudio(bundle.data, urlMap);
+      const normalized = normalizeDoc(remapped);
+      const next = { ...normalized, title: String(bundle.title || file.name || 'Imported project').slice(0, 80) };
+      const applied = runEdit(() => next);
+      if (!applied) return false;
+      setSelectedClipId(null);
+      setSelectedTrackId(next.tracks[0]?.id || null);
+      setProjectInfo((pi) => ({ ...pi, forkedFrom: null, forkedFromTrack: null }));
+      const missing = ((bundle.assets || []).length === 0 && next.clips.some((c) => c.kind !== 'midi')) ? 0 : 0;
+      void missing;
+      toast(`Imported project “${next.title}” — ${next.tracks.length} track${next.tracks.length === 1 ? '' : 's'}, ${next.clips.length} clip${next.clips.length === 1 ? '' : 's'}, ${uploadedCount} audio file${uploadedCount === 1 ? '' : 's'}`, 'success');
+      return true;
+    } catch (err) {
+      toast(err?.message || 'Could not import that project file.', 'error');
+      return false;
+    }
+  }, [runEdit, toast]);
+
+  /** Parse a SoundFont 2 (.sf2) bank, upload it and attach its presets to the project. */
+  const attachSoundfont = useCallback(async (file) => {
+    if (!file) return null;
+    const cur = docRef.current;
+    if (!cur) return null;
+    if ((cur.soundfonts || []).length >= 24) { toast('Up to 24 SoundFonts per project.', 'info'); return null; }
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (bytes.length < 12 || String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]) !== 'RIFF') {
+        throw new Error('That file is not a SoundFont 2 (.sf2) bank.');
+      }
+      const filename = `${safeFileName(file.name, 'soundfont')}.sf2`;
+      const uploaded = await uploadBinary('/soundfonts', new Blob([bytes], { type: 'application/octet-stream' }), {
+        'X-File-Name': encodeURIComponent(filename),
+      });
+      const asset = await registerSoundfontFile(file.name || filename, bytes, uploaded.url, { id: uploaded.id });
+      runEdit((c) => {
+        const entry = {
+          id: asset.id, name: asset.name, url: uploaded.url, builtin: false,
+          presets: asset.presets.map((p, i) => ({
+            index: i, name: p.name, bank: p.bank || 0, program: p.program || 0, zoneCount: p.zoneCount || p.zones?.length || 0,
+          })),
+        };
+        return { ...c, soundfonts: normalizeSoundfonts([...(c.soundfonts || []).filter((sf) => sf.id !== asset.id), entry]) };
+      });
+      toast(`Added SoundFont “${asset.name}” — ${asset.presets.length} playable preset${asset.presets.length === 1 ? '' : 's'}`, 'success');
+      return asset;
+    } catch (err) {
+      toast(err?.message || 'Could not read that SoundFont file.', 'error');
+      return null;
+    }
+  }, [runEdit, toast]);
+
+  const removeSoundfont = useCallback((assetId) => {
+    if (!assetId || assetId === 'builtin-essentials') return;
+    const cur = docRef.current;
+    const asset = (cur?.soundfonts || []).find((sf) => sf.id === assetId);
+    if (!cur || !asset) return;
+    const ins = getInstrument(DEFAULT_INSTRUMENT_ID);
+    let reassigned = 0;
+    runEdit((c) => {
+      const tracks = (c.tracks || []).map((t) => {
+        const sf = parseSoundfontInstrumentId(t.instrument?.id);
+        if (!sf || sf.assetId !== assetId) return t;
+        reassigned += 1;
+        return { ...t, instrument: { id: ins.id, controls: normalizeInstrumentControls(ins.controls, DEFAULT_CONTROLS) } };
+      });
+      return { ...c, tracks, soundfonts: normalizeSoundfonts((c.soundfonts || []).filter((sf) => sf.id !== assetId)) };
+    });
+    try { unregisterSoundfont(assetId); } catch { /* noop */ }
+    toast(reassigned
+      ? `Removed “${asset.name}” — ${reassigned} track${reassigned === 1 ? '' : 's'} switched back to ${ins.name}`
+      : `Removed SoundFont “${asset.name}”`, 'info');
+  }, [runEdit, toast]);
 
   const handlePublish = useCallback(async (meta, onStage) => {
     const cur = docRef.current;
@@ -1377,10 +2272,14 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
     setSaveState('saved'); setLastSavedAt(Date.now());
 
     onStage?.('Rendering mix');
-    const mix = await renderMix(cur.tracks, cur.clips, { bpm: cur.bpm });
+    const mix = await renderMix(cur.tracks, cur.clips, {
+      bpm: cur.bpm, resolveBuffer: loadAudioBuffer, timeSignature: cur.timeSignature, tempoMap: cur.tempoMap,
+      masterEffects: cur.masterEffects, buses: cur.buses, groups: cur.groups, settings: cur.settings, sampleRate: 44100,
+    });
+    const enc = encodeMixBuffer(mix.buffer, { format: 'wav', bitDepth: 24, sampleRate: 44100 });
 
     onStage?.('Uploading master');
-    const up = await uploadAudioBlob(mix.blob, {
+    const up = await uploadAudioBlob(enc.blob, {
       filename: `${safeFileName(meta.title, 'track')}-master.wav`,
       duration: Math.max(0.1, round3(mix.duration)),
       kind: 'mix',
@@ -1484,8 +2383,15 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
     setTrackInstrument, setInstrumentControls, resetInstrumentControls,
     setTrackAutoPitch, detectAutoPitchKey, updateMidiNotes,
     updateClipVocalTune, analyzeClipVocalTune,
-    addEffect, applyPreset, removeEffect, toggleEffectBypass, setEffectParam, moveEffect, clearTrackEffects,
-    handleDropFiles, handleImportFiles, handleAddBeat, handleRecorded, handleMixdown, handlePublish,
+    addEffect, applyPreset, removeEffect, toggleEffectBypass, setEffectParam, updateEffect, moveEffect, clearTrackEffects,
+    handleDropFiles, handleImportFiles, handleAddBeat, handleRecorded, handleMixdown, handleStemsExport, handlePublish,
+    exportProject, importProjectFile, exportMidiFile, importMidiFile,
+    setTimeSignature, setTempoPoint, updateTempoPoint, removeTempoPoint,
+    addGroup, renameGroup, toggleGroupMute, deleteGroup,
+    addBus, updateBus, deleteBus, setTrackPan, setTrackGroup, setTrackOutput, setTrackSend,
+    addAutomationLane, setAutomationPoint, removeAutomationPoint, removeAutomationLane,
+    updateSettings, updateClipAudio, normalizeClip, autoSplitClip, insertLoop,
+    attachSoundfont, removeSoundfont,
     openBeat, openRecord, openPublish, reload,
   };
 }

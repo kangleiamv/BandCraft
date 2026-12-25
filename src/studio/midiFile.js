@@ -41,7 +41,8 @@ export function encodeMidi({ tracks = [], bpm = 120, timeSignature = { num: 4, d
 
   // Tempo + time signature + track name meta track.
   const usPerQuarter = Math.round(60000000 / Math.max(20, Number(bpm) || 120));
-  add(0, 0, [0xff, 0x03, 7, ...Array.from(enc.encode((name || 'BandLab').slice(0, 40)))]);
+  const nameBytes = Array.from(enc.encode((name || 'BandLab').slice(0, 40))).slice(0, 127);
+  add(0, 0, [0xff, 0x03, nameBytes.length, ...nameBytes]);
   add(0, 1, [0xff, 0x51, 0x03, (usPerQuarter >> 16) & 0xff, (usPerQuarter >> 8) & 0xff, usPerQuarter & 0xff]);
   const sig = normalizeTimeSignature(timeSignature);
   add(0, 2, [0xff, 0x58, 0x04, sig.num, Math.round(Math.log2(sig.den)), 24, 8]);
@@ -155,6 +156,10 @@ export function parseMidi(input, { fallbackBpm = 120 } = {}) {
     pos = end;
   }
   tempos.sort((a, b) => a.tick - b.tick);
+  // A tempo event in the file at tick 0 overrides the fallback (keep the latest one).
+  for (let i = tempos.length - 1; i > 0; i--) {
+    if (tempos[i].tick === tempos[i - 1].tick) tempos.splice(i - 1, 1);
+  }
   // tick → seconds (handles tempo changes)
   const tickToSec = (tick) => {
     let sec = 0; let prevTick = 0; let us = tempos[0].us;

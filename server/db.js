@@ -10,8 +10,10 @@ export const DATA_DIR = process.env.BL_DATA_DIR
 export const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
 export const AUDIO_DIR = path.join(UPLOAD_DIR, 'audio');
 export const IMAGE_DIR = path.join(UPLOAD_DIR, 'images');
+export const SOUNDFONT_DIR = path.join(UPLOAD_DIR, 'soundfonts');
 fs.mkdirSync(AUDIO_DIR, { recursive: true });
 fs.mkdirSync(IMAGE_DIR, { recursive: true });
+fs.mkdirSync(SOUNDFONT_DIR, { recursive: true });
 
 export const db = new DatabaseSync(path.join(DATA_DIR, 'bandlab.sqlite'));
 db.exec(`
@@ -128,12 +130,24 @@ db.exec(`
     created_at TEXT NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS songtree_nodes (
+    id TEXT PRIMARY KEY,
+    track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    parent_id TEXT REFERENCES songtree_nodes(id) ON DELETE CASCADE,
+    body TEXT NOT NULL DEFAULT '',
+    audio_url TEXT,
+    created_at TEXT NOT NULL
+  );
+
   CREATE INDEX IF NOT EXISTS idx_tracks_user ON tracks(user_id);
   CREATE INDEX IF NOT EXISTS idx_tracks_published ON tracks(published_at);
   CREATE INDEX IF NOT EXISTS idx_comments_track ON comments(track_id);
   CREATE INDEX IF NOT EXISTS idx_posts_created ON posts(created_at);
   CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, read);
   CREATE INDEX IF NOT EXISTS idx_projects_user ON projects(user_id, updated_at);
+  CREATE INDEX IF NOT EXISTS idx_songtree_track ON songtree_nodes(track_id, created_at);
+  CREATE INDEX IF NOT EXISTS idx_songtree_parent ON songtree_nodes(parent_id);
 `);
 
 export function tx(fn) {

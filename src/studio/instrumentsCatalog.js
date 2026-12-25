@@ -11,7 +11,7 @@ import {
   pluckPatch, reedPatch, stringPatch, synthPatch, vocalPatch, windPatch, worldPatch,
   DRUM_PAD_NOTES, harmSeries,
 } from './instrumentPatches.js';
-import { getSoundfontInstrument, listSoundfontInstruments } from './soundfontRegistry.js';
+import { getSoundfontInstrument, listSoundfontInstruments, parseSoundfontInstrumentId } from './soundfontRegistry.js';
 import { registerExpansion } from './instrumentExpansion.js';
 
 export { DRUM_PAD_NOTES };
@@ -352,16 +352,29 @@ registerExpansion(register);
 export { INSTRUMENTS };
 
 export function getInstrument(id) {
-  return BY_ID.get(id) || getSoundfontInstrument(id) || BY_ID.get(DEFAULT_INSTRUMENT_ID);
+  const hit = BY_ID.get(id) || getSoundfontInstrument(id);
+  if (hit) return hit;
+  // A SoundFont instrument whose asset hasn't finished registering yet (lazy .sf2 load).
+  const sf = parseSoundfontInstrumentId(id);
+  if (sf) {
+    return {
+      id, name: `SoundFont Preset ${sf.presetIndex + 1}`, family: 'soundfonts', familyName: 'SoundFonts',
+      desc: 'SoundFont 2 preset.', tags: ['soundfont', 'sf2'], engine: 'sf2',
+      patch: { soundfont: true, assetId: sf.assetId, presetIndex: sf.presetIndex },
+      sf2: { assetId: sf.assetId, presetIndex: sf.presetIndex },
+      controls: { attack: 20, release: 30, tone: 50, glide: 0 }, baseOctave: 60, pendingAsset: true,
+    };
+  }
+  return BY_ID.get(DEFAULT_INSTRUMENT_ID);
 }
 
 export function instrumentExists(id) {
-  return BY_ID.has(id) || Boolean(getSoundfontInstrument(id));
+  return BY_ID.has(id) || Boolean(getSoundfontInstrument(id)) || Boolean(parseSoundfontInstrumentId(id));
 }
 
 /** True for user/built-in SoundFont instruments (loaded lazily from the registry). */
 export function isSoundfontIn(id) {
-  return !BY_ID.has(id) && Boolean(getSoundfontInstrument(id));
+  return !BY_ID.has(id) && Boolean(parseSoundfontInstrumentId(id));
 }
 
 export function allInstruments() {

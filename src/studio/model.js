@@ -359,7 +359,7 @@ export function normalizeDoc(raw) {
       duration: round3(duration),
       sourceDuration: finalSource,
       peaks: cleanPeaks(c.peaks),
-      kind: ['beat', 'vocal', 'file', 'remix'].includes(c.kind) ? c.kind : 'file',
+      kind: ['beat', 'vocal', 'file', 'remix', 'loop'].includes(c.kind) ? c.kind : 'file',
       vocalTune: normalizeVocalTune(c.vocalTune, finalSource),
       ...audioClipExtras(c),
     });

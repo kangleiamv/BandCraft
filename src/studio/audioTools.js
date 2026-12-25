@@ -58,7 +58,7 @@ export function peakOf(channels) {
 
 /** Linear-interpolation resample by a speed factor (ratio > 1 = shorter/higher). */
 export function resampleChannels(channels, ratio) {
-  const r = clamp(ratio, 0.25, 4);
+  const r = clamp(ratio, 0.0625, 16);
   if (Math.abs(r - 1) < 1e-6) return channels.map((c) => c.slice());
   const inLen = channels[0]?.length || 0;
   const outLen = Math.max(1, Math.round(inLen / r));

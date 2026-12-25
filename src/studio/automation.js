@@ -9,6 +9,9 @@
  * Values: volume 0..1.5, pan -1..1, effect params normalised 0..1
  * (mapped to the real parameter range with mapEffectNorm).
  */
+import { paramDef } from './effectsModel.js';
+import { quarterAtTime } from './tempo.js';
+
 function clampNum(v, min, max, fallback = min) {
   const n = Number(v);
   return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
@@ -153,13 +156,68 @@ export function hasAutomation(track) {
   return (track?.automation || []).some((l) => l.points && l.points.length > 0);
 }
 
+/* ------------------------------------------------------------------ */
+/* Effect LFO modulation                                               */
+/* ------------------------------------------------------------------ */
+
+/** Bipolar LFO waveform in [-1, 1] for a phase in cycles. */
+export function lfoWave(shape, phase) {
+  const p = phase - Math.floor(phase);
+  switch (shape) {
+    case 'triangle': return p < 0.25 ? p * 4 : p < 0.75 ? 2 - p * 4 : p * 4 - 4;
+    case 'square': return p < 0.5 ? 1 : -1;
+    case 'saw': return p * 2 - 1;
+    default: return Math.sin(p * 2 * Math.PI);
+  }
+}
+
+/** Phase (cycles) of an effect LFO at project time t (seconds). */
+export function lfoPhase(lfo, timeSec, tempoDoc, bpm = 92) {
+  const t = Math.max(0, Number(timeSec) || 0);
+  if (lfo?.sync) {
+    const doc = tempoDoc || { bpm, tempoMap: [] };
+    const quarters = quarterAtTime(doc, t);
+    return quarters / Math.max(0.0625, Number(lfo.beats) || 1);
+  }
+  return t * Math.max(0.01, Number(lfo.rate) || 1);
+}
+
+/**
+ * Return the effect list with every active LFO applied at project time `timeSec`.
+ * Modulates a single float parameter around its stored value by `depth` of the
+ * parameter's full range (bipolar). Tempo-synced LFOs follow the tempo map.
+ */
+export function applyLfoToEffects(effects, timeSec, tempoDoc = null, bpm = 92) {
+  const list = effects || [];
+  if (!list.some((e) => e?.lfo?.on && !e.bypass)) return list;
+  let out = null;
+  for (let i = 0; i < list.length; i++) {
+    const e = list[i];
+    if (!e?.lfo?.on || e.bypass) continue;
+    const d = paramDef(e.slug, e.lfo.param);
+    if (!d || d.kind !== 'float') continue;
+    const base = clampNum(e.params?.[e.lfo.param], d.min, d.max, d.def);
+    const wave = lfoWave(e.lfo.shape, lfoPhase(e.lfo, timeSec, tempoDoc, bpm));
+    const span = d.max - d.min;
+    const v = Math.min(d.max, Math.max(d.min, base + wave * (Number(e.lfo.depth) || 0) * span * 0.5));
+    if (!out) out = list.slice();
+    out[i] = { ...e, params: { ...e.params, [e.lfo.param]: Math.round(v * 1e6) / 1e6 } };
+  }
+  return out || list;
+}
+
+export function hasActiveLfo(effects) {
+  return (effects || []).some((e) => e?.lfo?.on && !e.bypass);
+}
+
 /** True when the project contains any automation or effect LFO worth ticking. */
 export function docHasModulation(doc) {
   if (!doc) return false;
   for (const t of doc.tracks || []) {
-    if (t.automation?.some((l) => l.target === 'effect' && l.points?.length)) return true;
-    if (t.effects?.some((e) => e.lfo?.on)) return true;
+    if (t.automation?.some((l) => l.points?.length)) return true;
+    if (t.effects?.some((e) => e.lfo?.on && !e.bypass)) return true;
   }
-  if ((doc.masterEffects || []).some((e) => e.lfo?.on)) return true;
+  if ((doc.masterEffects || []).some((e) => e.lfo?.on && !e.bypass)) return true;
+  for (const b of doc.buses || []) if ((b.effects || []).some((e) => e.lfo?.on && !e.bypass)) return true;
   return false;
 }

@@ -62,6 +62,23 @@ export function normalizeEffectParams(slug, raw) {
   return out;
 }
 
+export const LFO_SHAPES = ['sine', 'triangle', 'square', 'saw'];
+export const LFO_BEATS = [0.25, 0.5, 1, 2, 4, 8];
+
+/** Normalize an effect's built-in LFO modulation (null when off/invalid). */
+export function normalizeEffectLfo(raw, slug) {
+  if (!raw || typeof raw !== 'object' || raw.on === false) return null;
+  const defs = EFFECTS[slug]?.params || [];
+  const param = typeof raw.param === 'string' && defs.some((p) => p.slug === raw.param && p.kind === 'float') ? raw.param : null;
+  if (!param) return null;
+  const rate = Math.round(Math.min(20, Math.max(0.05, Number(raw.rate) || 1)) * 100) / 100;
+  const beats = LFO_BEATS.includes(Number(raw.beats)) ? Number(raw.beats) : 1;
+  const depth = Math.round(Math.min(1, Math.max(0, Number(raw.depth) || 0)) * 100) / 100;
+  const shape = LFO_SHAPES.includes(raw.shape) ? raw.shape : 'sine';
+  if (raw.on !== true && depth <= 0.001) return null;
+  return { on: true, param, rate, beats, sync: Boolean(raw.sync), depth, shape };
+}
+
 export function normalizeEffectEntry(raw, usedIds = new Set()) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const slug = raw.slug;
@@ -80,6 +97,7 @@ export function normalizeEffectEntry(raw, usedIds = new Set()) {
     routing: raw.routing === 'parallel' ? 'parallel' : 'serial',
     mix: Number.isFinite(mixNum) ? Math.round(Math.min(1, Math.max(0, mixNum)) * 100) / 100 : 1,
     sidechainSource: typeof raw.sidechainSource === 'string' && raw.sidechainSource ? raw.sidechainSource.slice(0, 80) : null,
+    lfo: normalizeEffectLfo(raw.lfo, slug),
   };
 }
 
@@ -106,6 +124,7 @@ export function makeEffect(slug, overrides = {}) {
     routing: overrides.routing === 'parallel' ? 'parallel' : 'serial',
     mix: Number.isFinite(mixNum) ? Math.round(Math.min(1, Math.max(0, mixNum)) * 100) / 100 : 1,
     sidechainSource: typeof overrides.sidechainSource === 'string' && overrides.sidechainSource ? overrides.sidechainSource.slice(0, 80) : null,
+    lfo: normalizeEffectLfo(overrides.lfo, slug),
   };
 }
 

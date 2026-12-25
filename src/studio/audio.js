@@ -1,6 +1,5 @@
 /**
  * Audio engine helpers shared by Studio, Beat Maker and mixdown.
-/**
  * All rendering happens in the browser with Web Audio. Uploads are stored by the server.
  */
 import { createEffectChain } from './effects.js';
@@ -10,7 +9,7 @@ import { getInstrument } from './instrumentsCatalog.js';
 import { scheduleInstrumentNote } from './instruments.js';
 import { getTunedClipBuffer } from './vocalTune.js';
 import { pitchShiftChannels, timeStretchChannels, resampleChannels } from './audioTools.js';
-import { scheduleAutomationParam, automationValueAt } from './automation.js';
+import { scheduleAutomationParam, automationValueAt, applyLfoToEffects, hasActiveLfo } from './automation.js';
 import { bpmAtTime } from './tempo.js';
 
 let sharedCtx = null;
@@ -339,7 +338,10 @@ export async function renderMix(tracks, clips, opts = {}) {
     const buffer = buffers.get(clip.audioUrl) || await resolveBuffer(clip.audioUrl);
     if (!buffer) continue;
     const offset = clamp(clip.offset || 0, 0, Math.max(0, buffer.duration - 0.02));
-    const dur = Math.min(Number(clip.duration) || 0, Math.max(0.01, buffer.duration - offset));
+    const startSec = Math.max(0, Number(clip.start) || 0);
+    const stretchRate = clipStretchRate(clip, bpmAtTime(tempoDoc, startSec) || bpmN) || 1;
+    // Available source (base seconds) converts to timeline seconds by dividing by the stretch rate.
+    const dur = Math.min(Number(clip.duration) || 0, Math.max(0.01, (buffer.duration - offset) / stretchRate));
     if (dur <= 0.015) continue;
     entries.push({
       clip, buffer, offset, dur,
@@ -387,27 +389,27 @@ export async function renderMix(tracks, clips, opts = {}) {
   const busInputs = new Map();
 
   // Master effects insert (between master gain and the mastering compressor).
-  let masterOut = master;
+  let masterChain = null;
   const activeMasterFx = (masterEffects || []).some((e) => !e.bypass);
   if (activeMasterFx) {
     try {
-      const mChain = await createEffectChain(ctx, masterEffects, { bpm: bpmN });
-      master.connect(mChain.input);
-      mChain.output.connect(comp);
-      masterOut = mChain;
-      fxChains.push(mChain);
+      masterChain = await createEffectChain(ctx, applyLfoToEffects(masterEffects, 0, tempoDoc, bpmN), { bpm: bpmN });
+      master.connect(masterChain.input);
+      masterChain.output.connect(comp);
+      fxChains.push(masterChain);
     } catch (err) {
       console.warn('[fx] could not build master effects', err);
+      masterChain = null;
       master.connect(comp);
     }
   } else {
     master.connect(comp);
   }
-  void masterOut;
 
   // Bus channels (submixes + aux returns): bus gain → pan → bus effects → master.
+  const anyBusSolo = (buses || []).some((b) => b?.solo && !b.muted);
   for (const bus of buses || []) {
-    if (!bus || bus.muted) continue;
+    if (!bus || bus.muted || (anyBusSolo && !bus.solo)) continue;
     try {
       const input = ctx.createGain();
       input.gain.value = clamp(bus.volume ?? 0.85, 0, 2);
@@ -417,7 +419,7 @@ export async function renderMix(tracks, clips, opts = {}) {
       let chain = null;
       if ((bus.effects || []).some((e) => !e.bypass)) {
         try {
-          chain = await createEffectChain(ctx, bus.effects, { bpm: bpmN });
+          chain = await createEffectChain(ctx, applyLfoToEffects(bus.effects, 0, tempoDoc, bpmN), { bpm: bpmN });
           pan.connect(chain.input);
           chain.output.connect(master);
           fxChains.push(chain);
@@ -438,7 +440,7 @@ export async function renderMix(tracks, clips, opts = {}) {
     let chain = null;
     if (Array.isArray(track.effects) && track.effects.some((e) => !e.bypass)) {
       try {
-        chain = await createEffectChain(ctx, track.effects, { bpm: bpmN });
+        chain = await createEffectChain(ctx, applyLfoToEffects(track.effects, 0, tempoDoc, bpmN), { bpm: bpmN });
       } catch (err) {
         console.warn(`[fx] could not build offline effects for "${track.name}"`, err);
       }
@@ -461,8 +463,9 @@ export async function renderMix(tracks, clips, opts = {}) {
     if (chain) { node.connect(chain.input); node = chain.output; fxChains.push(chain); }
     node.connect(pan);
 
-    const dest = busInputs.get(track.output) || null;
-    pan.connect(dest ? dest.input : master);
+    const dest = track.output && track.output !== 'master' ? busInputs.get(track.output) || null : null;
+    if (dest) pan.connect(dest.input);
+    else if (!track.output || track.output === 'master') pan.connect(master);
 
     // Aux sends (post-fader, post-effects) to bus inputs.
     for (const send of track.sends || []) {
@@ -507,7 +510,8 @@ export async function renderMix(tracks, clips, opts = {}) {
     const dest = trackGains.get(e.track?.id);
     if (!dest) continue;
     try {
-      const proc = getProcessedClipBuffer(ctx, e.clip, e.buffer, { targetBpm: bpmN });
+      const clipBpm = bpmAtTime(tempoDoc, e.start) || bpmN;
+      const proc = getProcessedClipBuffer(ctx, e.clip, e.buffer, { targetBpm: clipBpm });
       const src = ctx.createBufferSource();
       src.buffer = proc.buffer;
       const g = Number(e.clip.gain);
@@ -520,8 +524,15 @@ export async function renderMix(tracks, clips, opts = {}) {
       } else {
         src.connect(dest);
       }
+      // timeStretch / followTempo are speed factors: WSOLA consumes `rate` source
+      // seconds per timeline second, so the processed buffer (1/rate as long) maps
+      // timeline offset t → processed offset clip.offset/rate + t. A clip of `dur`
+      // timeline seconds therefore starts at offset/rate and plays for `dur` seconds.
       const scale = proc.timeScale || 1;
-      src.start(e.start, Math.max(0, (e.offset - 0) * scale - proc.windowStart), Math.max(0.005, e.dur * scale));
+      const startProc = Math.max(0, e.offset * scale - proc.windowStart);
+      const playDur = Math.max(0.005, Math.min(e.dur, proc.buffer.duration - startProc));
+      if (proc.buffer.duration - startProc <= 0.004) continue;
+      src.start(e.start, startProc, playDur);
     } catch (err) {
       console.warn('[mix] could not schedule audio clip', err);
     }
@@ -571,17 +582,45 @@ export async function renderMix(tracks, clips, opts = {}) {
     throw new Error('No audible audio or MIDI notes to mix.');
   }
 
-  // Automated effect parameters: applied at each breakpoint via OfflineAudioContext.suspend.
-  const fxEvents = [];
+  // Effect automation + LFO modulation: applied at breakpoints via OfflineAudioContext.suspend.
+  const modScopes = new Map();
+  const scopeBucket = (scope, id) => {
+    const key = `${scope}:${id || ''}`;
+    if (!modScopes.has(key)) modScopes.set(key, { scope, id: id || null, times: new Set() });
+    return modScopes.get(key);
+  };
+  const addModTime = (bucket, t) => {
+    if (t > 0.02 && t < duration + tail) bucket.times.add(Math.round(t * 1000) / 1000);
+  };
   for (const track of audibleTracks.values()) {
-    const nodes = trackNodes.get(track.id);
-    if (!nodes?.chain) continue;
+    if (!trackNodes.get(track.id)?.chain) continue;
     for (const lane of track.automation || []) {
       if (lane.target !== 'effect' || !lane.points?.length) continue;
-      for (const p of lane.points) {
-        if (p.time > 0.01 && p.time < duration) fxEvents.push({ time: p.time, trackId: track.id, effectId: lane.effectId, param: lane.param, value: p.value });
-      }
+      const bucket = scopeBucket('track', track.id);
+      for (const p of lane.points) addModTime(bucket, p.time);
     }
+  }
+  const scheduleLfoGrid = (effects, scope, id, chainExists) => {
+    if (!chainExists || !hasActiveLfo(effects)) return;
+    let period = 0.07;
+    for (const e of effects || []) {
+      if (!e?.lfo?.on || e.bypass) continue;
+      const cycle = e.lfo.sync ? (60 / bpmN) * (e.lfo.beats || 1) : 1 / Math.max(0.01, e.lfo.rate || 1);
+      period = Math.min(period, Math.max(0.03, cycle / 12));
+    }
+    const span = Math.max(0.05, duration + tail);
+    const count = Math.floor(span / period);
+    const step = count > 2400 ? span / 2400 : period;
+    const bucket = scopeBucket(scope, id);
+    for (let t = step; t < duration; t += step) addModTime(bucket, t);
+  };
+  for (const track of audibleTracks.values()) scheduleLfoGrid(track.effects, 'track', track.id, Boolean(trackNodes.get(track.id)?.chain));
+  scheduleLfoGrid(masterEffects, 'master', null, Boolean(masterChain));
+  for (const bus of buses || []) scheduleLfoGrid(bus.effects, 'bus', bus.id, Boolean(busInputs.get(bus.id)?.chain));
+
+  const fxEvents = [];
+  for (const bucket of modScopes.values()) {
+    for (const t of bucket.times) fxEvents.push({ time: t, scope: bucket.scope, id: bucket.id });
   }
   fxEvents.sort((a, b) => a.time - b.time);
   if (fxEvents.length && typeof ctx.suspend === 'function') {
@@ -591,34 +630,36 @@ export async function renderMix(tracks, clips, opts = {}) {
       const t = Math.ceil(fxEvents[eventIndex].time * 1000) / 1000;
       const batch = [];
       while (eventIndex < fxEvents.length && fxEvents[eventIndex].time <= t + 0.002) batch.push(fxEvents[eventIndex++]);
-      if (t <= lastT + 0.012 || t >= duration) continue;
+      if (t <= lastT + 0.015 || t >= duration + tail) continue;
       lastT = t;
+      const seenScopes = new Set();
+      const scopes = [];
+      for (const ev of batch) {
+        const key = `${ev.scope}:${ev.id || ''}`;
+        if (seenScopes.has(key)) continue;
+        seenScopes.add(key);
+        scopes.push({ scope: ev.scope, id: ev.id });
+      }
       try {
         ctx.suspend(t).then(() => {
-          const perTrack = new Map();
-          for (const ev of batch) {
-            if (!perTrack.has(ev.trackId)) perTrack.set(ev.trackId, []);
-            perTrack.get(ev.trackId).push(ev);
-          }
-          for (const [trackId, list] of perTrack) {
-            const track = audibleTracks.get(trackId);
-            const chain = trackNodes.get(trackId)?.chain;
-            if (!track || !chain) continue;
-            // Re-evaluate every automated lane (not just this breakpoint's event)
-            // so multiple lanes and non-event breakpoints stay coherent.
-            const nextFx = (track.effects || []).map((e) => {
-              const lanes = (track.automation || []).filter((l) => l.target === 'effect' && l.effectId === e.id && l.points?.length);
-              if (!lanes.length) return e;
-              const params = { ...e.params };
-              for (const lane of lanes) {
-                const v = normToParamValue(e.slug, lane.param, automationValueAt(lane, t));
-                if (v != null) params[lane.param] = v;
+          const bpmT = bpmAtTime(tempoDoc, t);
+          for (const s of scopes) {
+            try {
+              if (s.scope === 'track') {
+                const track = audibleTracks.get(s.id);
+                const chain = trackNodes.get(s.id)?.chain;
+                if (!track || !chain) continue;
+                chain.update(applyLfoToEffects(effectsAtTime(track, t), t, tempoDoc, bpmN), bpmT);
+              } else if (s.scope === 'master') {
+                if (masterChain) masterChain.update(applyLfoToEffects(masterEffects, t, tempoDoc, bpmN), bpmT);
+              } else if (s.scope === 'bus') {
+                const bus = (buses || []).find((b) => b.id === s.id);
+                const chain = busInputs.get(s.id)?.chain;
+                if (bus && chain) chain.update(applyLfoToEffects(bus.effects || [], t, tempoDoc, bpmN), bpmT);
               }
-              return { ...e, params };
-            });
-            try { chain.update(nextFx, bpmAtTime(tempoDoc, t)); } catch { /* noop */ }
+            } catch { /* noop */ }
           }
-          ctx.resume();
+          try { ctx.resume(); } catch { /* noop */ }
         }).catch(() => {});
       } catch { /* suspend unsupported */ }
     }

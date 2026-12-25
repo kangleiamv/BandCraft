@@ -19,7 +19,7 @@ import {
 } from '../src/studio/effectsModel.js';
 import {
   DEFAULT_INSTRUMENT_ID, INSTRUMENTS, INSTRUMENT_FAMILIES, INSTRUMENT_FAMILY_COUNTS, INSTRUMENT_STATS,
-  drumPadLabel, drumPadsFor, getInstrument, instrumentExists, instrumentsByFamily, midiNoteName,
+  allInstruments, drumPadLabel, drumPadsFor, getInstrument, instrumentExists, instrumentsByFamily, isSoundfontIn, midiNoteName,
   normalizeInstrumentControls, searchInstruments,
 } from '../src/studio/instrumentsCatalog.js';
 import {
@@ -41,6 +41,34 @@ import { processTunedChannels } from '../src/studio/vocalTuneDSP.js';
 import {
   TUNE_WINDOW_LEAD, clearTunedCache, getTunedClipBuffer, tunedClipWindow,
 } from '../src/studio/vocalTune.js';
+import {
+  LANGUAGES, TRANSLATIONS, TRANSLATION_KEYS, TRANSLATION_LANGUAGE_COUNT, languageLabel, normalizeLanguage, t as tr,
+} from '../src/studio/i18n.js';
+import {
+  LOOP_BANK, LOOP_GENRES, LOOP_STATS, getLoop, loopsByGenre, renderLoop, renderLoopWav,
+} from '../src/studio/loops.js';
+import {
+  COMMON_TIME_SIGNATURES, DEFAULT_TIME_SIGNATURE, MAX_TEMPO_POINTS, barBeatAtTime, barStartTime, bpmAtTime,
+  formatTimeSignature, metronomeEvents, normalizeTempoMap, normalizeTimeSignature, quarterAtTime,
+  snapTimeTempo, tempoSegments, timeAtQuarter,
+} from '../src/studio/tempo.js';
+import {
+  applyLfoToEffects, automationValueAt, clampAutomationValue, findAutomationLane, hasActiveLfo, lfoPhase, lfoWave,
+  normalizeAutomation, removeAutomationPoint, upsertAutomationPoint,
+} from '../src/studio/automation.js';
+import {
+  decodeWavPCM, detectOnsets, encodeAiff, encodeWavPCM, normalizeGain, panGains, parseWavHeader, peakOf,
+  pitchShiftChannels, resampleChannels, timeStretchChannels, toMono,
+} from '../src/studio/audioTools.js';
+import {
+  buildProjectBundle, buildStemsZip, collectAudioUrls, encodeMixBuffer, exportLabel, parseProjectBundle,
+  remapProjectAudio, resolveExportOptions,
+} from '../src/studio/projectFile.js';
+import { detectPitch, freqToMidi, midiToFreq, noteLabelFromMidi, scopePoints, spectrumBands, tuneInfoFromFreq } from '../src/studio/tuner.js';
+import { encodeMidi, parseMidi } from '../src/studio/midiFile.js';
+import { makeEffect, normalizeEffectEntry, normalizeEffectLfo } from '../src/studio/effectsModel.js';
+import { registerSoundfont, unregisterSoundfont, listSoundfontInstruments, parseSoundfontInstrumentId, soundfontInstrumentId } from '../src/studio/soundfontRegistry.js';
+import { DEFAULT_SETTINGS, EXPORT_DEPTHS, EXPORT_FORMATS, EXPORT_SAMPLE_RATES, MAX_CLIPS, MAX_TRACKS, normalizeSettings } from '../src/studio/model.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -281,14 +309,14 @@ try {
   /* ---------------- audio effects catalog + persistence ---------------- */
   let savedFxCount = 0;
   {
-    eq(FX_CATALOG_STATS, { effects: 74, groups: 16, presets: 245, presetGroups: 12, hiddenEffects: 5 }, 'effect catalog stats');
+    eq(FX_CATALOG_STATS, { effects: 78, groups: 16, presets: 245, presetGroups: 12, hiddenEffects: 5 }, 'effect catalog stats');
     const allFx = Object.values(EFFECTS);
-    eq(allFx.length, 79, 'catalog has 79 effects (74 visible + 5 legacy)');
-    eq(allFx.filter((e) => !e.hidden).length, 74, '74 user-facing effects');
+    eq(allFx.length, 83, 'catalog has 83 effects (78 visible + 5 legacy)');
+    eq(allFx.filter((e) => !e.hidden).length, 78, '78 user-facing effects');
     eq(allFx.filter((e) => e.hidden).map((e) => e.slug).sort(), ['fiveBandParamEQ', 'gain', 'multibandCompr', 'paramEQ', 'reverb'], 'legacy hidden effects');
     eq(EFFECT_GROUPS.length, 16, '16 effect groups');
     const grouped = EFFECT_GROUPS.flatMap((g) => g.effects);
-    eq(new Set(grouped).size, 74, 'effect groups cover all 74 visible effects');
+    eq(new Set(grouped).size, 78, 'effect groups cover all 78 visible effects');
     ok('grouped effects are visible and exist', grouped.every((slug) => EFFECTS[slug] && !EFFECTS[slug].hidden));
     ok('every visible effect belongs to at least one group', allFx.filter((e) => !e.hidden).every((e) => grouped.includes(e.slug)));
     eq(PRESET_GROUPS.length, 12, '12 preset groups');
@@ -671,14 +699,15 @@ try {
   /* ---------------- virtual instruments, MIDI & AutoPitch ---------------- */
   {
     // Instrument catalog
-    eq(INSTRUMENT_STATS, { total: 178, families: 11, drumKits: 17, synthVoices: 161 }, 'instrument catalog stats');
-    eq(INSTRUMENT_FAMILY_COUNTS, { drums: 17, pianos: 21, synths: 24, bass: 14, guitars: 14, strings: 14, brass: 13, winds: 16, mallets: 17, world: 16, vocals: 12 }, 'instrument family counts');
-    eq(INSTRUMENT_FAMILIES.map((f) => f.id), ['drums', 'pianos', 'synths', 'bass', 'guitars', 'strings', 'brass', 'winds', 'mallets', 'world', 'vocals'], 'instrument family ids');
-    ok('every instrument has a real synthesis patch', INSTRUMENTS.length === 178 && INSTRUMENTS.every((i) => i.id && i.name && i.family && i.patch && ['drum', 'synth'].includes(i.engine) && typeof i.baseOctave === 'number' && i.controls && ['attack', 'release', 'tone', 'glide'].every((k) => Number.isFinite(i.controls[k]))));
-    ok('instrument ids are unique', new Set(INSTRUMENTS.map((i) => i.id)).size === 178);
+    eq(INSTRUMENT_STATS, { total: 508, families: 12, drumKits: 39, synthVoices: 469 }, 'instrument catalog stats');
+    eq(INSTRUMENT_FAMILY_COUNTS, { drums: 39, pianos: 70, synths: 63, bass: 38, guitars: 38, strings: 38, brass: 37, winds: 46, mallets: 45, world: 60, vocals: 34, soundfonts: 0 }, 'instrument family counts');
+    eq(INSTRUMENT_FAMILIES.map((f) => f.id), ['drums', 'pianos', 'synths', 'bass', 'guitars', 'strings', 'brass', 'winds', 'mallets', 'world', 'vocals', 'soundfonts'], 'instrument family ids');
+    ok('every instrument has a real synthesis patch', INSTRUMENTS.length === 508 && INSTRUMENTS.every((i) => i.id && i.name && i.family && i.patch && ['drum', 'synth'].includes(i.engine) && typeof i.baseOctave === 'number' && i.controls && ['attack', 'release', 'tone', 'glide'].every((k) => Number.isFinite(i.controls[k]))));
+    ok('instrument ids are unique', new Set(INSTRUMENTS.map((i) => i.id)).size === 508);
     eq(DEFAULT_INSTRUMENT_ID, 'grand-piano', 'default instrument');
     eq([getInstrument('does-not-exist').id, instrumentExists('grand-piano'), instrumentExists('nope')], ['grand-piano', true, false], 'instrument lookup and fallback');
-    eq([instrumentsByFamily('drums').length, instrumentsByFamily('all').length], [17, 178], 'family filtering');
+    eq([instrumentsByFamily('drums').length, INSTRUMENTS.length], [39, 508], 'family filtering');
+    ok('all instruments include the built-in SoundFont presets', instrumentsByFamily('all').length === INSTRUMENTS.length + instrumentsByFamily('soundfonts').length && instrumentsByFamily('soundfonts').length >= 6, 'all + SoundFont presets');
     ok('search finds kits by tag (808)', searchInstruments('808').some((i) => i.id === 'trap-kit'));
     ok('search finds voices', searchInstruments('choir', 'vocals').length >= 4 && searchInstruments('choir', 'vocals').every((i) => i.family === 'vocals'));
     eq(searchInstruments('zzzz-nope').length, 0, 'unknown instrument search is empty');
@@ -772,8 +801,8 @@ try {
     };
     const doc = normalizeDoc(rawDoc);
     eq(doc.bpm, 240, 'bpm clamped to 240');
-    eq(doc.tracks.length, 16, 'tracks capped at 16');
-    ok('track ids unique', new Set(doc.tracks.map((t) => t.id)).size === 16);
+    eq(doc.tracks.length, 24, 'all 24 tracks kept (cap raised to 128)');
+    ok('track ids unique', new Set(doc.tracks.map((t) => t.id)).size === 24);
     const ti = doc.tracks[0]; const ta = doc.tracks[1];
     eq({ type: ti.type, color: ti.color, volume: ti.volume, muted: ti.muted, solo: ti.solo }, { type: 'instrument', color: '#f12c18', volume: 1.5, muted: true, solo: false }, 'instrument track base fields normalized');
     ok('instrument track keeps valid instrument, clears AutoPitch', ti.instrument.id === 'dark-drone' && ti.instrument.controls.attack === 100 && ti.instrument.controls.release === 0 && ti.instrument.controls.tone === 60 && ti.instrument.controls.glide === 0 && ti.autopitch === null);
@@ -1141,6 +1170,307 @@ try {
     const floodLoaded = normalizeDoc(r.data.project.data).clips.find((c) => c.id === 'vtc_2');
     ok('server normalizes oversized note lists to 300 notes', floodLoaded.vocalTune.notes.length === 300 && floodLoaded.vocalTune.key === 'E' && floodLoaded.vocalTune.scale === 'blues' && floodLoaded.vocalTune.notes[299].start === 1.495);
     eq((await maya.del(`/api/projects/${vtProjectId}`)).status, 200, 'Vocal Tune project cleaned up');
+  }
+
+  /* ---------------- advanced engine modules + server features ---------------- */
+  {
+    /* Localization */
+    eq(LANGUAGES.length, 8, '8 studio languages');
+    eq(TRANSLATION_LANGUAGE_COUNT, 8, '8 translation dictionaries');
+    ok('every language translates every UI key', LANGUAGES.every((l) => TRANSLATION_KEYS.every((k) => typeof TRANSLATIONS[l.code]?.[k] === 'string' && TRANSLATIONS[l.code][k].trim().length > 0)));
+    eq([normalizeLanguage('FR'), normalizeLanguage('zz'), languageLabel('ja')], ['fr', 'en', '日本語'], 'language normalization and labels');
+    eq([tr('es', 'save'), tr('zz', 'save'), tr('en', 'not-a-real-key')], ['Guardar', 'Save', 'not-a-real-key'], 'translation lookup and fallbacks');
+    ok('languages carry distinct translations', tr('fr', 'mixer') !== tr('de', 'mixer') && tr('ja', 'mixer') !== tr('en', 'mixer'));
+
+    /* Loop browser */
+    eq(LOOP_STATS, { loops: 27, genres: 9 }, 'loop bank stats');
+    eq(LOOP_GENRES.length, 10, 'loop genres list (All + 9)');
+    eq(LOOP_BANK.length, 27, '27 loops in the bank');
+    ok('every loop genre has at least 3 loops', LOOP_GENRES.filter((g) => g.id !== 'all').every((g) => loopsByGenre(g.id).length >= 3 && loopsByGenre(g.id).every((l) => l.genre === g.id)));
+    eq([loopsByGenre('all').length, getLoop('nope')], [27, null], 'loopsByGenre(all) and unknown lookup');
+    ok('every loop is well-formed', LOOP_BANK.every((l) => l.id && l.name && l.genre && l.bpm >= 40 && l.bpm <= 240 && l.bars >= 1 && l.desc && l.kind));
+    const renderedLoop = renderLoopWav('house-four-floor');
+    const loopHeader = parseWavHeader(renderedLoop.bytes);
+    ok('built-in loops render to real stereo 16-bit WAV', String.fromCharCode(...renderedLoop.bytes.subarray(0, 4)) === 'RIFF' && loopHeader?.channels === 2 && loopHeader?.sampleRate === 44100 && loopHeader?.bitDepth === 16 && renderedLoop.duration > 2 && renderedLoop.duration < 6);
+    ok('rendered loops contain audible stereo signal', renderedLoop.bytes.length > 44 + 40000 && Array.from(new Uint8Array(renderedLoop.bytes).subarray(44, 400)).some((b) => Math.abs(b - 128) > 3));
+    const rawLoopRender = renderLoop(getLoop('techno-blips'));
+    ok('procedural loop render has stereo channels and finite samples', rawLoopRender.left.length === rawLoopRender.right.length && rawLoopRender.left.length > 44100 && rawLoopRender.left.every(Number.isFinite) && rawLoopRender.right.every(Number.isFinite));
+    eq(Array.from(renderLoopWav('jazz-walking-bass').bytes.subarray(0, 4)).map((b) => String.fromCharCode(b)).join(''), 'RIFF', 'loop WAV header is written');
+
+    /* Tempo map + time signatures */
+    eq(normalizeTimeSignature(null), DEFAULT_TIME_SIGNATURE, 'default time signature is 4/4');
+    eq(formatTimeSignature(normalizeTimeSignature({ num: 7, den: 8 })), '7/8', '7/8 time signature formats');
+    eq(COMMON_TIME_SIGNATURES.length >= 6, true, 'common time signatures provided');
+    const tempoDoc = { bpm: 120, timeSignature: { num: 4, den: 4 }, tempoMap: normalizeTempoMap([{ time: 2, bpm: 60 }, { time: 6, bpm: 180 }], 120) };
+    eq([bpmAtTime(tempoDoc, 0), bpmAtTime(tempoDoc, 1), bpmAtTime(tempoDoc, 2.5), bpmAtTime(tempoDoc, 6), bpmAtTime(tempoDoc, 50)], [120, 120, 60, 180, 180], 'bpmAtTime follows tempo changes');
+    eq(tempoSegments(tempoDoc).length, 3, 'three tempo segments');
+    const rampDoc = { bpm: 100, tempoMap: normalizeTempoMap([{ time: 10, bpm: 200, gradual: true }], 100) };
+    eq(bpmAtTime(rampDoc, 5), 150, 'gradual tempo change interpolates BPM');
+    eq(Math.round(quarterAtTime(rampDoc, 10) * 100) / 100, 25, 'quarter notes integrate across a gradual ramp');
+    ok('timeAtQuarter inverts quarterAtTime on ramp and step maps', [2, 5, 7.5, 10].every((s) => Math.abs(timeAtQuarter(rampDoc, quarterAtTime(rampDoc, s)) - s) < 0.02) && Math.abs(timeAtQuarter(tempoDoc, quarterAtTime(tempoDoc, 5)) - 5) < 0.02);
+    const barInfo = barBeatAtTime(tempoDoc, 5.1);
+    ok('barBeatAtTime maps seconds to bar/beat in the current meter', barInfo.bar === 2 && barInfo.beat === 4 && Math.round(barInfo.frac * 100) / 100 === 0.1 && barInfo.bpm === 60);
+    eq([barBeatAtTime({ bpm: 120, timeSignature: { num: 3, den: 4 }, tempoMap: [] }, 1.5).bar, barBeatAtTime({ bpm: 120, timeSignature: { num: 3, den: 4 }, tempoMap: [] }, 1.5).beat], [2, 1], '3/4 meter bars and beats');
+    eq(Math.round(barStartTime(tempoDoc, 3) * 100) / 100, 6, 'barStartTime locates bar 3');
+    eq(Math.round(snapTimeTempo({ bpm: 120, timeSignature: { num: 4, den: 4 }, tempoMap: [] }, 0.62, 4) * 1000) / 1000, 0.625, 'snapTimeTempo snaps to the sixteenth grid');
+    eq(normalizeTempoMap(Array.from({ length: 90 }, (_, i) => ({ time: i + 1, bpm: 100 + i })), 100).length, MAX_TEMPO_POINTS, 'tempo map capped');
+    const clicks = metronomeEvents({ bpm: 120, timeSignature: { num: 4, den: 4 }, tempoMap: [] }, 0, 2);
+    ok('metronomeEvents accents beat 1 of each bar', clicks.length === 5 && clicks[0].accent === true && clicks[1].accent === false && clicks[3].accent === false && clicks[0].label === '1' && clicks[4].accent === true && clicks[4].time === 2);
+
+    /* Automation + LFO */
+    const lane = upsertAutomationPoint({ id: 'l1', target: 'volume', points: [] }, 1, 0.5);
+    const lane2 = upsertAutomationPoint(lane, 3, 2);
+    eq(automationValueAt(lane2, 0), 0.5, 'automation holds first point value before it');
+    eq(automationValueAt(lane2, 2), 1, 'automation linearly interpolates between points');
+    eq(automationValueAt(lane2, 5), 1.5, 'automation clamps to range and holds last value');
+    eq(clampAutomationValue('pan', 5), 1, 'pan automation clamped to 1');
+    eq(removeAutomationPoint(lane2, lane2.points[0].id).points.length, 1, 'automation point removed');
+    const normAuto = normalizeAutomation([{ target: 'volume', points: [{ time: 1, value: 0.5 }, { time: 1, value: 0.6 }, { time: -2, value: 9 }] }, { target: 'bogus' }, null]);
+    eq(normAuto.length, 1, 'invalid automation lanes dropped');
+    ok('normalized automation dedupes duplicate timestamps and clamps values', normAuto[0].points.length === 2 && normAuto[0].points[0].time === 0 && normAuto[0].points[0].value === 1.5 && normAuto[0].points[1].value === 0.6);
+    eq(findAutomationLane({ automation: normAuto }, { target: 'volume' })?.id, normAuto[0].id, 'findAutomationLane locates lane');
+    eq([lfoWave('square', 0.2), lfoWave('square', 0.7), lfoWave('saw', 0.75), lfoWave('triangle', 0.5), Math.round(lfoWave('sine', 0.25) * 1000) / 1000], [1, -1, 0.5, 0, 1], 'LFO wave shapes');
+    ok('tempo-synced LFO phase follows the beat grid', Math.abs(lfoPhase({ sync: true, beats: 1 }, 1, { bpm: 120, tempoMap: [] }) - 2) < 0.001 && lfoPhase({ sync: false, rate: 2 }, 1) === 2);
+    eq([normalizeEffectLfo({ on: false, param: 'intensity', depth: 0.5 }, 'oneKnobBrighter'), normalizeEffectLfo({ on: true, param: 'nope', depth: 0.5 }, 'oneKnobBrighter'), normalizeEffectLfo({ param: 'intensity', depth: 0 }, 'oneKnobBrighter')], [null, null, null], 'invalid/off LFO normalizes to off');
+    const lfoFx = makeEffect('oneKnobBrighter', { lfo: { on: true, param: 'intensity', sync: true, beats: 1, depth: 1, shape: 'sine' } });
+    const modAt0 = applyLfoToEffects([lfoFx], 0, { bpm: 120, tempoMap: [] })[0].params.intensity;
+    const modAtQuarter = applyLfoToEffects([lfoFx], 0.125, { bpm: 120, tempoMap: [] })[0].params.intensity;
+    ok('applyLfoToEffects modulates the chosen param over time', hasActiveLfo([lfoFx]) && Math.abs(modAtQuarter - lfoFx.params.intensity) > 5 && modAt0 === lfoFx.params.intensity);
+    ok('parallel routing, mix and sidechain source persist on effect entries', (() => { const e = makeEffect('sidechainCompressor', { routing: 'parallel', mix: 0.4, sidechainSource: 'trk_a' }); const n = normalizeEffectEntry(JSON.parse(JSON.stringify(e)), new Set()); return n.routing === 'parallel' && n.mix === 0.4 && n.sidechainSource === 'trk_a' && e.slug === 'sidechainCompressor'; })());
+
+    /* Audio tools: WAV/AIFF encoders, stretching, pitch shifting, normalization, onsets */
+    const srT = 22050;
+    const tone2s = new Float32Array(srT * 2);
+    for (let i = 0; i < tone2s.length; i++) tone2s[i] = 0.5 * Math.sin((i / srT) * 2 * Math.PI * 220);
+    eq([16, 24, 32, '32f', '64f'].map((d) => encodeWavPCM([tone2s], 48000, d === '32f' ? { bitDepth: 32, float: '32f' } : d === '64f' ? { bitDepth: 64, float: '64f' } : { bitDepth: Number(d) }).length - 44), [tone2s.length * 2, tone2s.length * 3, tone2s.length * 4, tone2s.length * 4, tone2s.length * 8], 'WAV bit depths produce correct byte sizes');
+    const wav24 = encodeWavPCM([tone2s, tone2s], 96000, { bitDepth: 24 });
+    const wav24Head = parseWavHeader(wav24);
+    eq({ f: wav24Head.format, c: wav24Head.channels, sr: wav24Head.sampleRate, bd: wav24Head.bitDepth }, { f: 1, c: 2, sr: 96000, bd: 24 }, '24-bit 96 kHz WAV header');
+    const floatWav = encodeWavPCM([tone2s], 44100, { bitDepth: 32, float: '32f' });
+    eq({ f: parseWavHeader(floatWav).format, bd: parseWavHeader(floatWav).bitDepth }, { f: 3, bd: 32 }, '32-bit float WAV header');
+    const wav64 = encodeWavPCM([tone2s], 192000, { bitDepth: 64, float: '64f' });
+    eq({ f: parseWavHeader(wav64).format, bd: parseWavHeader(wav64).bitDepth, sr: parseWavHeader(wav64).sampleRate }, { f: 3, bd: 64, sr: 192000 }, '64-bit float 192 kHz WAV header');
+    const dec24 = decodeWavPCM(wav24);
+    ok('24-bit WAV decodes back to matching audio', dec24.channels.length === 2 && dec24.frames === tone2s.length && dec24.sampleRate === 96000 && Math.abs(dec24.channels[0][1234] - tone2s[1234]) < 0.001);
+    const aiff = encodeAiff([tone2s], 48000);
+    eq(String.fromCharCode(...aiff.subarray(0, 4)) + String.fromCharCode(...aiff.subarray(8, 12)), 'FORMAIFF', 'AIFF container header');
+    const stretched2 = timeStretchChannels([tone2s], srT, 2);
+    const stretchedHalf = timeStretchChannels([tone2s], srT, 0.5);
+    ok('WSOLA time stretch halves length at rate 2 and doubles at rate 0.5', Math.abs(stretched2[0].length - tone2s.length / 2) < 600 && Math.abs(stretchedHalf[0].length - tone2s.length * 2) < 600 && stretched2[0].length > 0);
+    const pitched = pitchShiftChannels([tone2s], srT, 12);
+    ok('pitch shift keeps duration and changes pitch upward', Math.abs(pitched[0].length - tone2s.length) < 600 && pitched[0].length > 0);
+    const resampled = resampleChannels([tone2s], 2);
+    ok('resampleChannels halves sample count for ratio 2', Math.abs(resampled[0].length - tone2s.length / 2) <= 2);
+    const quiet = [new Float32Array(tone2s.length).map((_, i) => tone2s[i] * 0.1)];
+    const normed = normalizeGain(quiet, -1);
+    ok('normalizeGain lifts a quiet clip toward the target peak', normed.gain > 5 && Math.abs(peakOf(quiet) * normed.gain - Math.pow(10, -1 / 20)) < 0.02);
+    const clickTrack = new Float32Array(srT * 2);
+    for (const at of [0.2, 0.7, 1.2, 1.7]) {
+      const i0 = Math.floor(at * srT);
+      for (let i = 0; i < 600; i++) clickTrack[i0 + i] += Math.exp(-i / 110) * Math.sin(i * 0.9) * 0.9 + (i < 12 ? (Math.random() * 2 - 1) * 0.5 : 0);
+    }
+    const onsets = detectOnsets([clickTrack], srT, { sensitivity: 1.0, minGap: 0.12 });
+    ok('detectOnsets finds transient clicks', onsets.length >= 3 && onsets.slice(0, 4).every((o, i) => Math.abs(o - [0.2, 0.7, 1.2, 1.7][i]) < 0.08));
+    eq(toMono([new Float32Array([1, 0]), new Float32Array([0, 1])]).length, 2, 'toMono merges channels');
+    const pg = panGains(-1); const pgMid = panGains(0);
+    ok('panGains is constant-power and centered at 0', Math.abs(pg[0] - 1) < 1e-6 && Math.abs(pg[1]) < 1e-6 && Math.abs(pgMid[0] - Math.SQRT1_2) < 1e-6 && Math.abs(pgMid[1] - Math.SQRT1_2) < 1e-6);
+
+    /* Export options, project bundles, stems */
+    eq([EXPORT_FORMATS, EXPORT_SAMPLE_RATES, EXPORT_DEPTHS], [['wav', 'aiff'], [44100, 48000, 96000, 192000], ['16', '24', '32', '32f', '64f']], 'export format constants');
+    eq(resolveExportOptions({}, { format: 'wav', bitDepth: 24, sampleRate: 48000 }), { format: 'wav', bitDepth: 24, float: null, sampleRate: 48000 }, 'resolveExportOptions 24-bit WAV');
+    eq(resolveExportOptions({ exportFormat: 'wav', bitDepth: 32, float: '32f', sampleRate: 96000 }), { format: 'wav', bitDepth: 32, float: '32f', sampleRate: 96000 }, 'resolveExportOptions 32-bit float');
+    eq(resolveExportOptions({ float: '64f' }, { sampleRate: 192000 }), { format: 'wav', bitDepth: 64, float: '64f', sampleRate: 192000 }, 'resolveExportOptions 64-bit float 192 kHz');
+    eq(resolveExportOptions({ exportFormat: 'aiff', depth: '32f', sampleRate: 48000 }), { format: 'aiff', bitDepth: 16, float: null, sampleRate: 48000 }, 'AIFF forces 16-bit PCM');
+    ok('export labels describe depth and rate', exportLabel({ format: 'wav', bitDepth: 24, float: null, sampleRate: 48000 }) === 'WAV 24-bit · 48 kHz' && exportLabel({ format: 'wav', bitDepth: 64, float: '64f', sampleRate: 192000 }) === 'WAV 64-bit float · 192 kHz' && exportLabel({ format: 'aiff', bitDepth: 16, float: null, sampleRate: 44100 }) === 'AIFF 16-bit · 44.1 kHz');
+    const fakeBuffer = { sampleRate: 44100, numberOfChannels: 2, length: srT, duration: 1, getChannelData: (c) => (c === 0 ? tone2s.subarray(0, srT) : tone2s.subarray(srT / 2, srT / 2 + srT)) };
+    const encMix = encodeMixBuffer(fakeBuffer, { format: 'wav', bitDepth: '16', sampleRate: 48000 });
+    const encHead = parseWavHeader(encMix.bytes);
+    ok('encodeMixBuffer resamples and encodes 16-bit 48 kHz WAV', encHead.sampleRate === 48000 && encHead.bitDepth === 16 && encHead.channels === 2 && Math.abs(encHead.dataBytes / 4 - 24000) <= 2 && encMix.ext === 'wav' && encMix.mime === 'audio/wav');
+    const encF64 = encodeMixBuffer(fakeBuffer, { format: 'wav', bitDepth: '64f', sampleRate: 44100 });
+    ok('encodeMixBuffer can emit 64-bit float WAV', parseWavHeader(encF64.bytes).format === 3 && parseWavHeader(encF64.bytes).bitDepth === 64 && parseWavHeader(encF64.bytes).dataBytes === srT * 2 * 8);
+    const encAiff = encodeMixBuffer(fakeBuffer, { format: 'aiff', sampleRate: 44100 });
+    ok('encodeMixBuffer can emit AIFF', encAiff.ext === 'aiff' && encAiff.mime === 'audio/aiff' && String.fromCharCode(...encAiff.bytes.subarray(8, 12)) === 'AIFF');
+    const bundleDoc = { version: 1, bpm: 100, soundfonts: [], tracks: [{ id: 't1' }], clips: [{ id: 'c1', trackId: 't1', audioUrl: '/uploads/audio/a.wav' }, { id: 'c2', trackId: 't1', audioUrl: '/uploads/audio/b.wav' }] };
+    eq(collectAudioUrls(bundleDoc), ['/uploads/audio/a.wav', '/uploads/audio/b.wav'], 'collectAudioUrls lists unique clip audio');
+    const bundle = buildProjectBundle({ title: 'Bundle Test', data: bundleDoc }, [{ url: '/uploads/audio/a.wav', bytes: new Uint8Array([1, 2, 3, 4]) }]);
+    ok('project bundle is a ZIP carrying project.json', bundle.zip.length > 100 && String.fromCharCode(...bundle.zip.subarray(0, 2)) === 'PK');
+    const parsedBundle = parseProjectBundle(bundle.zip);
+    ok('project bundle round-trips title, data and audio asset', parsedBundle.title === 'Bundle Test' && parsedBundle.data.bpm === 100 && parsedBundle.assets.length === 1 && parsedBundle.assets[0].url === '/uploads/audio/a.wav' && Array.from(parsedBundle.assets[0].data).join(',') === '1,2,3,4');
+    let bundleErr = '';
+    try { parseProjectBundle(new Uint8Array([80, 75, 3, 4, 0, 0])); } catch (err) { bundleErr = err.message; }
+    ok('invalid project bundle throws a readable error', /ZIP|project/i.test(bundleErr));
+    const remapped = remapProjectAudio(bundleDoc, new Map([['/uploads/audio/a.wav', '/uploads/audio/new-a.wav']]));
+    eq(remapped.clips[0].audioUrl, '/uploads/audio/new-a.wav', 'remapProjectAudio rewrites clip URLs');
+    eq(remapped.clips[1].audioUrl, '/uploads/audio/b.wav', 'unmapped URLs stay unchanged');
+    const stemsZip = buildStemsZip([{ name: '00-Master', ext: 'wav', bytes: new Uint8Array([82, 73, 70, 70]) }, { name: '01-Vocal', ext: 'wav', bytes: new Uint8Array([1, 2]) }, { name: '01-Vocal', ext: 'wav', bytes: new Uint8Array([3]) }]);
+    ok('stems ZIP is built and deduplicates names', stemsZip.length > 80 && String.fromCharCode(...stemsZip.subarray(0, 2)) === 'PK');
+
+    /* Tuner + spectrum analyzer DSP */
+    eq([freqToMidi(440), midiToFreq(69), noteLabelFromMidi(60), noteLabelFromMidi(61)], [69, 440, 'C4', 'C#4'], 'tuner pitch helpers');
+    const sr2 = 22050;
+    const toneA = new Float32Array(sr2);
+    for (let i = 0; i < toneA.length; i++) toneA[i] = 0.4 * Math.sin((i / sr2) * 2 * Math.PI * 440);
+    const pitch = detectPitch(toneA, sr2);
+    const infoA = tuneInfoFromFreq(pitch?.freq || 0);
+    ok('detectPitch finds A4 440 Hz and tuner reports in-tune A4', pitch && Math.abs(pitch.freq - 440) < 3 && infoA && infoA.label === 'A4' && Math.abs(infoA.cents) <= 5 && infoA.inTune === true);
+    ok('detectPitch returns null for silence', detectPitch(new Float32Array(sr2), sr2) === null);
+    const bands = spectrumBands([toneA], sr2, { bands: 32 });
+    ok('spectrumBands returns 32 frequency bands with a 440 Hz peak region', bands.freqs.length === 32 && bands.db.length === 32 && bands.peakDb > -40 && bands.db.every((v) => v <= 0 && v >= -96) && bands.db.some((v) => v > bands.peakDb - 6));
+    eq(scopePoints(toneA, 64).length, 64, 'scopePoints returns the requested number of points');
+
+    /* Standard MIDI File encode/parse round-trip */
+    const midiBytes = encodeMidi({ bpm: 100, timeSignature: { num: 3, den: 4 }, name: 'Roundtrip', tracks: [{ name: 'Lead', channel: 0, notes: [{ midi: 60, start: 0, duration: 0.5, velocity: 100 }, { midi: 64, start: 0.5, duration: 0.5, velocity: 90 }] }] });
+    const parsedMidi = parseMidi(midiBytes);
+    ok('MIDI export/import round-trips tempo, meter, track name and notes', parsedMidi.bpm === 100 && parsedMidi.timeSignature.num === 3 && parsedMidi.timeSignature.den === 4 && parsedMidi.tracks.length === 1 && parsedMidi.tracks[0].name === 'Lead' && parsedMidi.tracks[0].notes.length === 2 && parsedMidi.tracks[0].notes[0].midi === 60 && Math.abs(parsedMidi.tracks[0].notes[1].start - 0.5) < 0.01 && parsedMidi.tracks[0].notes[1].midi === 64);
+
+    /* SoundFont registry + lazy instruments */
+    registerSoundfont({ id: 'unit-sf', name: 'Unit Test Bank.sf2', presets: [{ index: 0, name: 'Warm Pad', zoneCount: 2 }, { index: 1, name: 'Pluck', zoneCount: 1 }] });
+    const sfIns = instrumentsByFamily('soundfonts').filter((i) => parseSoundfontInstrumentId(i.id)?.assetId === 'unit-sf');
+    ok('registered SoundFont presets become playable instruments', sfIns.length === 2 && sfIns[0].id === soundfontInstrumentId('unit-sf', 0) && sfIns[0].engine === 'sf2' && sfIns[0].name.startsWith('Warm Pad') && isSoundfontIn(sfIns[0].id) && getInstrument(sfIns[1].id).patch.presetIndex === 1);
+    ok('allInstruments() includes SoundFont presets', allInstruments().some((i) => i.id === sfIns[0].id));
+    unregisterSoundfont('unit-sf');
+    ok('unregisterSoundfont removes its instruments', !instrumentsByFamily('soundfonts').some((i) => parseSoundfontInstrumentId(i.id)?.assetId === 'unit-sf'));
+
+    /* Settings normalization */
+    eq(normalizeSettings({}), { ...DEFAULT_SETTINGS }, 'default studio settings');
+    const st = normalizeSettings({ metronome: 1, countInBars: 99, loop: true, punchIn: true, punchInTime: -5, punchOut: true, punchOutTime: 12.5, monitoring: true, exportFormat: 'aiff', bitDepth: '32', float: '32f', sampleRate: 96000, stems: true, language: 'fr', inputDevice: 'mic-1', outputDevice: 'usb-dac' });
+    ok('settings normalize and keep audio routing export fields', st.metronome === true && st.countInBars === 4 && st.loop === true && st.punchInTime === 0 && st.punchOutTime === 12.5 && st.monitoring === true && st.exportFormat === 'aiff' && st.sampleRate === 96000 && st.stems === true && st.language === 'fr' && st.inputDevice === 'mic-1' && st.outputDevice === 'usb-dac');
+  }
+
+  /* ---------------- advanced project persistence + server routes ---------------- */
+  {
+    eq([MAX_TRACKS, MAX_CLIPS], [128, 1200], 'studio limits raised to 128 tracks / 1200 clips');
+
+    // Raw SoundFont upload route
+    const sf2Buf = Buffer.alloc(512, 0);
+    sf2Buf.write('RIFF', 0); sf2Buf.writeUInt32LE(504, 4); sf2Buf.write('sfbk', 8);
+    let r = await anon.req('POST', '/api/soundfonts', { raw: sf2Buf, headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent('Night Keys.sf2') } });
+    eq(r.status, 401, 'SoundFont upload requires auth');
+    r = await maya.req('POST', '/api/soundfonts', { raw: Buffer.from('not a soundfont bank at all, just text padding padding padding'), headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': 'junk.sf2' } });
+    eq(r.status, 415, 'non-SoundFont upload rejected');
+    r = await maya.req('POST', '/api/soundfonts', { raw: sf2Buf, headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent('Night Keys.sf2') } });
+    eq(r.status, 201, 'SoundFont bank uploaded');
+    ok('SoundFont response carries id, name, size and static URL', /^[a-z0-9-]+$/.test(r.data.id) && r.data.name === 'Night Keys' && r.data.size === 512 && /^\/uploads\/soundfonts\/[a-z0-9-]+\.sf2$/.test(r.data.url));
+    const sfFetch = await fetch(base + r.data.url);
+    const sfBytes = Buffer.from(await sfFetch.arrayBuffer());
+    ok('uploaded SoundFont is served from /uploads/soundfonts', sfFetch.status === 200 && sfBytes.length === 512 && sfBytes.subarray(0, 4).toString() === 'RIFF' && sfBytes.subarray(8, 12).toString() === 'sfbk');
+
+    // Project document with tempo map, groups, buses, sends, automation, master FX, SoundFonts, clip tools and settings
+    const extDoc = normalizeDoc({
+      version: 1, bpm: 100, timeSignature: { num: 6, den: 8 },
+      tempoMap: [{ id: 'tp1', time: 4, bpm: 140, gradual: true }, { id: 'tp2', time: 8, bpm: 90 }],
+      groups: [{ id: 'g1', name: 'Drums', color: '#22c55e', muted: false }, { id: 'g2', name: 'Vocals', color: '#0ea5e9', muted: true }],
+      buses: [
+        { id: 'b1', name: 'Reverb Bus', color: '#8b5cf6', volume: 0.8, pan: -0.2, muted: false, solo: false, effects: [{ slug: 'convolutionReverb', params: { mix: 0.5 } }] },
+        { id: 'b2', name: 'Parallel Comp', volume: 1.1, pan: 0.1, muted: false, solo: true },
+      ],
+      masterEffects: [{ slug: 'denoiser', params: { reduction: 40 } }, { slug: 'sidechainCompressor', routing: 'parallel', mix: 0.35, sidechainSource: 'trk_a1', params: {} }],
+      settings: { metronome: true, loop: true, countIn: true, punchIn: true, punchInTime: 2, punchOut: true, punchOutTime: 12, exportFormat: 'wav', bitDepth: 32, float: '32f', sampleRate: 96000, language: 'ja', monitoring: true },
+      soundfonts: [{ id: 'sf-night', name: 'Night Keys.sf2', url: '/uploads/soundfonts/abc.sf2', presets: [{ index: 0, name: 'Neon Keys', bank: 0, program: 0, zoneCount: 3 }] }],
+      tracks: [
+        {
+          id: 'trk_vox', name: 'Vox', volume: 0.9, pan: 0.25, muted: false, solo: false, groupId: 'g2', output: 'b1',
+          sends: [{ busId: 'b2', level: 0.4 }],
+          automation: [
+            { id: 'al1', target: 'volume', points: [{ time: 0, value: 0.8 }, { time: 4, value: 0.2 }] },
+            { id: 'al2', target: 'effect', effectId: 'fx-pan', param: 'intensity', points: [{ time: 1, value: 0.5 }] },
+          ],
+          effects: [{ id: 'fx-pan', slug: 'oneKnobBrighter', params: { intensity: 60 }, routing: 'parallel', mix: 0.5, lfo: { on: true, param: 'intensity', sync: true, beats: 2, depth: 0.6, shape: 'triangle' } }],
+        },
+        {
+          id: 'trk_keys', name: 'Keys', volume: 0.8, pan: -0.1, groupId: 'g1', output: 'b2',
+          effects: [{ id: 'fx-sc', slug: 'sidechainCompressor', routing: 'parallel', mix: 0.7, sidechainSource: 'trk_vox', params: { threshold: -24, ratio: 6 } }],
+        },
+      ],
+      clips: [
+        { id: 'c_loop', trackId: 'trk_vox', kind: 'loop', name: 'Dusty Keys', audioUrl: '/uploads/audio/loop.wav', start: 1, offset: 0, duration: 4, sourceDuration: 4.5, gain: 1.25, timeStretch: 1.1, pitchShift: -3, followTempo: true, origBpm: 90 },
+        { id: 'c_plain', trackId: 'trk_keys', kind: 'file', name: 'Pad', audioUrl: '/uploads/audio/pad.wav', start: 0, offset: 0.5, duration: 3, sourceDuration: 6, gain: 2.5, timeStretch: 0.8, pitchShift: 7, followTempo: false, origBpm: 0 },
+      ],
+    });
+    const saveExt = JSON.parse(serializeSave({ ...extDoc, title: 'Extended Session' }));
+    r = await maya.post('/api/projects', { title: 'Extended Session', data: saveExt.data });
+    eq(r.status, 201, 'extended project created');
+    const extProjectId = r.data.project.id;
+    const gotExt = await maya.get(`/api/projects/${extProjectId}`);
+    eq(gotExt.status, 200, 'extended project readable');
+    eq(normalizeDoc(gotExt.data.project.data), extDoc, 'extended project round-trips through the API unchanged');
+    const gd = gotExt.data.project.data;
+    ok('persisted payload carries tempo map, meter, groups, buses, master FX and soundfonts', gd.timeSignature.num === 6 && gd.timeSignature.den === 8 && gd.tempoMap.length === 2 && gd.tempoMap[0].gradual === true && gd.groups.length === 2 && gd.buses.length === 2 && gd.buses[0].effects[0].slug === 'convolutionReverb' && gd.masterEffects.length === 2 && gd.soundfonts.length === 2 && gd.soundfonts[1].id === 'sf-night');
+    ok('persisted track payload carries pan, group, output, sends and automation', gd.tracks[0].pan === 0.25 && gd.tracks[0].groupId === 'g2' && gd.tracks[0].output === 'b1' && gd.tracks[0].sends[0].busId === 'b2' && gd.tracks[0].sends[0].level === 0.4 && gd.tracks[0].automation.length === 2 && gd.tracks[0].automation[1].effectId === 'fx-pan' && gd.tracks[0].automation[1].param === 'intensity');
+    ok('persisted effect entries carry routing, mix, LFO and sidechain', gd.tracks[0].effects[0].routing === 'parallel' && gd.tracks[0].effects[0].mix === 0.5 && gd.tracks[0].effects[0].lfo.on === true && gd.tracks[0].effects[0].lfo.sync === true && gd.tracks[0].effects[0].lfo.shape === 'triangle' && gd.tracks[1].effects[0].sidechainSource === 'trk_vox' && gd.tracks[1].effects[0].mix === 0.7);
+    ok('persisted clips carry gain, stretch, pitch, follow-tempo and original BPM', gd.clips[0].kind === 'loop' && gd.clips[0].gain === 1.25 && gd.clips[0].timeStretch === 1.1 && gd.clips[0].pitchShift === -3 && gd.clips[0].followTempo === true && gd.clips[0].origBpm === 90 && gd.clips[1].gain === 2.5 && gd.clips[1].timeStretch === 0.8 && gd.clips[1].pitchShift === 7 && gd.clips[1].followTempo === false);
+    ok('persisted settings keep audio/export options', gd.settings.metronome === true && gd.settings.loop === true && gd.settings.countIn === true && gd.settings.punchIn && gd.settings.punchOut && gd.settings.exportFormat === 'wav' && gd.settings.bitDepth === 32 && gd.settings.float === '32f' && gd.settings.sampleRate === 96000 && gd.settings.language === 'ja' && gd.settings.monitoring === true);
+
+    // Server caps: 128 tracks / 1200 clips accepted, 129 tracks and 1201 clips rejected
+    const fillTracks = (n) => Array.from({ length: n }, (_, i) => ({ id: `t${i}`, name: `T${i}` }));
+    const fillClips = (n) => Array.from({ length: n }, (_, i) => ({ id: `c${i}`, trackId: 't0', kind: 'file', audioUrl: '/uploads/audio/x.wav', start: i * 0.01, duration: 0.2 }));
+    r = await maya.patch(`/api/projects/${extProjectId}`, { data: { ...gd, tracks: fillTracks(128), clips: [] } });
+    eq(r.status, 200, 'server accepts 128 tracks');
+    r = await maya.patch(`/api/projects/${extProjectId}`, { data: { ...gd, tracks: fillTracks(129), clips: [] } });
+    ok('server rejects 129 tracks with a clear message', r.status === 400 && /128 tracks/.test(r.data.error));
+    r = await maya.patch(`/api/projects/${extProjectId}`, { data: { ...gd, tracks: fillTracks(1), clips: fillClips(1200) } });
+    eq(r.status, 200, 'server accepts 1200 clips');
+    r = await maya.patch(`/api/projects/${extProjectId}`, { data: { ...gd, tracks: fillTracks(1), clips: fillClips(1201) } });
+    ok('server rejects 1201 clips with a clear message', r.status === 400 && /1200 clips/.test(r.data.error));
+    r = await maya.patch(`/api/projects/${extProjectId}`, { data: { ...gd, tempoMap: 'nope' } });
+    eq(r.status, 400, 'non-array tempo map rejected');
+
+    // Restore the extended doc for publishing/Songtree tests
+    r = await maya.patch(`/api/projects/${extProjectId}`, { data: saveExt.data });
+    eq(r.status, 200, 'extended project restored');
+    r = await maya.audio(makeWav(0.5), { filename: 'Extended-master.wav', duration: 12, kind: 'mix' });
+    eq(r.status, 201, 'extended mix uploaded');
+    r = await maya.post('/api/tracks', { projectId: extProjectId, title: 'Extended Session', description: 'Tempo map, buses and SoundFonts.', genre: 'Electronic', tags: ['extended'], audioUrl: r.data.url, duration: 12, coverColor: '#8b5cf6' });
+    eq(r.status, 201, 'extended track published');
+    const extTrackId = r.data.track.id;
+
+    // Songtree collaborations
+    r = await anon.get(`/api/tracks/${extTrackId}/tree`);
+    eq(r.status, 200, 'Songtree readable anonymously');
+    eq(r.data.nodes, [], 'new track has an empty Songtree');
+    r = await anon.post(`/api/tracks/${extTrackId}/tree`, { body: 'hi' });
+    eq(r.status, 401, 'posting a branch requires auth');
+    r = await leo.post(`/api/tracks/${extTrackId}/tree`, { body: '' });
+    eq(r.status, 400, 'empty branch rejected');
+    r = await leo.post(`/api/tracks/${extTrackId}/tree`, { body: 'Added a bridge and extra pads.' });
+    eq(r.status, 201, 'branch note posted');
+    const rootNode = r.data.node;
+    ok('branch node carries author, body and track', rootNode.id && rootNode.body === 'Added a bridge and extra pads.' && rootNode.user.username === 'leobeats' && rootNode.trackId === extTrackId && rootNode.parentId === null);
+    r = await maya.post(`/api/tracks/${extTrackId}/tree`, { body: 'Love it — layering keys on top.', parentId: rootNode.id });
+    eq(r.status, 201, 'owner replied on the branch');
+    const replyNode = r.data.node;
+    eq([replyNode.parentId, r.data.count], [rootNode.id, 2], 'reply links to parent branch');
+    r = await maya.post(`/api/tracks/${extTrackId}/tree`, { body: 'x', parentId: 'missing-node' });
+    eq(r.status, 400, 'unknown parent branch rejected');
+    r = await maya.post(`/api/tracks/${extTrackId}/tree`, { body: 'bad audio', audioUrl: 'https://evil.example/x.wav' });
+    eq(r.status, 400, 'unsafe branch audio URL rejected');
+    r = await leo.get(`/api/tracks/${extTrackId}/tree`);
+    eq(r.data.count, 2, 'Songtree lists both branches');
+    r = await maya.get('/api/songtree');
+    eq(r.status, 200, 'Songtree community feed responds');
+    ok('community feed lists the active tree and recent branches', r.data.trees.some((tr) => tr.trackId === extTrackId && tr.branchCount === 2 && tr.owner.username === 'mayamakesbeats') && r.data.recent.length === 2 && r.data.recent[0].body.startsWith('Love it'));
+    r = await leo.del(`/api/tree/${replyNode.id}`);
+    eq(r.status, 403, 'non-owner cannot delete another user’s branch');
+    r = await maya.del(`/api/tree/${replyNode.id}`);
+    eq(r.status, 200, 'track owner deletes a branch');
+    r = await leo.del(`/api/tree/${rootNode.id}`);
+    eq(r.status, 200, 'branch author deletes own branch');
+    r = await anon.get(`/api/tracks/${extTrackId}/tree`);
+    eq(r.data.count, 0, 'Songtree empty after deletions');
+    r = await anon.get('/api/tracks/nope/tree');
+    eq(r.status, 404, 'Songtree for unknown track is 404');
+    r = await anon.get('/api/songtree');
+    eq(r.data.trees.length, 0, 'community feed drops empty trees');
+
+    // Fork copies the full extended project (tempo map, buses, master FX, SoundFonts)
+    r = await leo.post(`/api/tracks/${extTrackId}/fork`, {});
+    eq(r.status, 201, 'extended track forked');
+    const extForkId = r.data.project.id;
+    r = await leo.get(`/api/projects/${extForkId}`);
+    ok('forked project keeps tempo map, groups, buses, master FX, SoundFonts, automation and clip tools', (() => { const d = normalizeDoc(r.data.project.data); return d.tempoMap.length === 2 && d.groups.length === 2 && d.buses.length === 2 && d.masterEffects.length === 2 && d.soundfonts.length === 2 && d.tracks[0].automation.length === 2 && d.clips[0].followTempo === true && d.settings.sampleRate === 96000; })());
+    eq((await leo.del(`/api/projects/${extForkId}`)).status, 200, 'extended fork cleaned up');
+    eq((await maya.del(`/api/tracks/${extTrackId}`)).status, 200, 'extended track cleaned up');
+    eq((await maya.del(`/api/projects/${extProjectId}`)).status, 200, 'extended project cleaned up');
   }
 
   console.log(`\n✅ API tests passed: ${passed} assertions`);

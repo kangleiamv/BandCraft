@@ -10,7 +10,7 @@
  * functions are Node-testable; the browser helpers wrap uploads/downloads.
  */
 import { zipStore, unzipStore } from './zip.js';
-import { encodeWavPCM, encodeAiff } from './audioTools.js';
+import { encodeWavPCM, encodeAiff, resampleChannels } from './audioTools.js';
 
 export const PROJECT_FORMAT = 'bandlab-project';
 export const PROJECT_VERSION = 1;
@@ -163,8 +163,11 @@ export function exportLabel(opts) {
 /** Encode a rendered AudioBuffer in the chosen format/depth. */
 export function encodeMixBuffer(buffer, opts = {}) {
   const o = resolveExportOptions(opts);
-  const channels = channelsFromBuffer(buffer);
-  const rate = o.sampleRate || buffer.sampleRate;
+  const sourceRate = Math.round(Number(buffer.sampleRate) || 0);
+  const rate = o.sampleRate || sourceRate || 44100;
+  let channels = channelsFromBuffer(buffer);
+  // Real sample-rate conversion (e.g. 44.1 kHz mix rendered for a 96 kHz / 192 kHz export).
+  if (sourceRate > 0 && sourceRate !== rate) channels = resampleChannels(channels, sourceRate / rate);
   let bytes;
   if (o.format === 'aiff') bytes = encodeAiff(channels, rate);
   else {

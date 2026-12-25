@@ -8,14 +8,15 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  clamp, getAudioContext, loadAudioBuffer, peekBuffer, resumeAudio, getProcessedClipBuffer, effectsAtTime,
+  clamp, clipStretchRate, getAudioContext, loadAudioBuffer, peekBuffer, resumeAudio, getProcessedClipBuffer, effectsAtTime,
 } from './audio.js';
 import { createEffectChain } from './effects.js';
 import { createAutoPitchChain } from './autopitch.js';
 import { getInstrument } from './instrumentsCatalog.js';
+import { preloadDocSoundfonts } from './soundfont.js';
 import { scheduleInstrumentNote } from './instruments.js';
 import { docContentEnd } from './model.js';
-import { automationValueAt, docHasModulation } from './automation.js';
+import { automationValueAt, docHasModulation, applyLfoToEffects, hasActiveLfo } from './automation.js';
 import {
   bpmAtTime, metronomeEvents, normalizeTimeSignature, barBeatAtTime, timeAtQuarter, quarterAtTime,
 } from './tempo.js';
@@ -135,13 +136,14 @@ export function useTransport({ docRef, onError }) {
     setPlayheadState(pos);
   }, [cancelRaf, clearSources]);
 
-  /** Apply automated mixer + effect parameters live at timeline position pos. */
+  /** Apply automated mixer + effect parameters + LFO modulation live at timeline position pos. */
   const applyLiveAutomation = useCallback((pos) => {
     const live = liveRef.current;
     if (!live) return;
     const doc = docRef.current;
     if (!doc) return;
     const bpmNow = bpmAtTime(doc, pos);
+    const nowCtx = live.ctx.currentTime;
     for (const [trackId, t] of live.tracks) {
       const track = doc.tracks.find((x) => x.id === trackId);
       if (!track) continue;
@@ -150,32 +152,28 @@ export function useTransport({ docRef, onError }) {
         const v = automationValueAt(lane, pos);
         try {
           if (lane.target === 'volume') {
-            const base = clampN(track.volume, 0, 2, 0.85);
-            // Automation lane values are 0..1 in the lane's target range.
-            t.gain.gain.setTargetAtTime(clampN(lane.range === 'gain' ? v : v * 1.5, 0, 2, base), live.ctx.currentTime, 0.012);
+            t.gain.gain.setTargetAtTime(clampN(v, 0, 2, clampN(track.volume, 0, 2, 0.85)), nowCtx, 0.012);
           } else if (lane.target === 'pan' && t.pan?.pan) {
-            t.pan.pan.setTargetAtTime(clampN(v * 2 - 1, -1, 1, 0), live.ctx.currentTime, 0.012);
+            t.pan.pan.setTargetAtTime(clampN(v, -1, 1, 0), nowCtx, 0.012);
           }
         } catch { /* noop */ }
       }
-      if (t.chain && (track.automation || []).some((l) => l.target === 'effect' && l.points?.length)) {
-        try { t.chain.update(effectsAtTime(track, pos), bpmNow); } catch { /* noop */ }
+      const fxActive = t.chain && (
+        hasActiveLfo(track.effects)
+        || (track.automation || []).some((l) => l.target === 'effect' && l.points?.length)
+      );
+      if (fxActive) {
+        try { t.chain.update(applyLfoToEffects(effectsAtTime(track, pos), pos, doc, bpmNow), bpmNow); } catch { /* noop */ }
       }
     }
+    if (live.masterEntry?.chain && hasActiveLfo(doc.masterEffects)) {
+      try { live.masterEntry.chain.update(applyLfoToEffects(doc.masterEffects, pos, doc, bpmNow), bpmNow); } catch { /* noop */ }
+    }
     for (const [busId, b] of live.buses || []) {
+      if (!b.chain) continue;
       const bus = (doc.buses || []).find((x) => x.id === busId);
-      if (!bus || !b.chain) continue;
-      // Bus effect automation lives on the lanes of tracks routed into it only;
-      // bus-level effect lanes are evaluated from the bus' own automation if present.
-      for (const lane of bus.automation || []) {
-        if (lane.target === 'effect' && lane.points?.length) {
-          const fx = (bus.effects || []).map((e) => {
-            if (e.id !== lane.effectId) return e;
-            return e;
-          });
-          try { b.chain.update(fx, bpmNow); } catch { /* noop */ }
-        }
-      }
+      if (!bus || !hasActiveLfo(bus.effects)) continue;
+      try { b.chain.update(applyLfoToEffects(bus.effects || [], pos, doc, bpmNow), bpmNow); } catch { /* noop */ }
     }
   }, [docRef]);
 
@@ -202,7 +200,7 @@ export function useTransport({ docRef, onError }) {
     }
     if (docHasModulation(docRef.current)) {
       const last = sched.lastAutoPos ?? -1;
-      if (pos - last >= 0.02 || pos < last) {
+      if (pos - last >= 0.028 || pos < last) {
         sched.lastAutoPos = pos;
         applyLiveAutomation(pos);
       }
@@ -228,6 +226,8 @@ export function useTransport({ docRef, onError }) {
     halt();
     const myOp = ++opRef.current;
     try { await resumeAudio(); } catch { /* resume on gesture */ }
+    if (opRef.current !== myOp) return;
+    try { await preloadDocSoundfonts(doc); } catch { /* noop */ }
     if (opRef.current !== myOp) return;
 
     const ctx = getAudioContext();
@@ -272,7 +272,7 @@ export function useTransport({ docRef, onError }) {
     let masterChain = null;
     if ((doc.masterEffects || []).some((e) => !e.bypass)) {
       try {
-        masterChain = await createEffectChain(ctx, doc.masterEffects, { bpm: doc.bpm || 92 });
+        masterChain = await createEffectChain(ctx, applyLfoToEffects(doc.masterEffects, startAt, doc, doc.bpm || 92), { bpm: doc.bpm || 92 });
         master.connect(masterChain.input);
         masterChain.output.connect(masterComp);
         extraChains.push(masterChain);
@@ -289,8 +289,9 @@ export function useTransport({ docRef, onError }) {
     // Bus channels (submixes + aux returns): gain → pan → bus effects → master.
     const busInputs = new Map();
     const buses = doc.buses || [];
+    const anyBusSolo = buses.some((b) => b?.solo && !b.muted);
     for (const bus of buses) {
-      if (!bus || bus.muted) continue;
+      if (!bus || bus.muted || (anyBusSolo && !bus.solo)) continue;
       try {
         const input = ctx.createGain();
         input.gain.value = clampN(bus.volume, 0, 2, 0.85);
@@ -302,7 +303,7 @@ export function useTransport({ docRef, onError }) {
         let chain = null;
         if ((bus.effects || []).some((e) => !e.bypass)) {
           try {
-            chain = await createEffectChain(ctx, bus.effects, { bpm: doc.bpm || 92 });
+            chain = await createEffectChain(ctx, applyLfoToEffects(bus.effects, startAt, doc, doc.bpm || 92), { bpm: doc.bpm || 92 });
             extraChains.push(chain);
           } catch (err) { console.warn(`[fx] could not build live bus effects for "${bus.name}"`, err); }
         }
@@ -320,7 +321,7 @@ export function useTransport({ docRef, onError }) {
     try {
       const built = await Promise.all([...audible.values()].map(async (track) => {
         try {
-          return [track.id, await createEffectChain(ctx, track.effects || [], { bpm: doc.bpm || 92 })];
+          return [track.id, await createEffectChain(ctx, applyLfoToEffects(track.effects || [], startAt, doc, doc.bpm || 92), { bpm: doc.bpm || 92 })];
         } catch (err) {
           console.warn(`[fx] could not build effects for "${track.name}"`, err);
           return null;
@@ -371,8 +372,9 @@ export function useTransport({ docRef, onError }) {
         if (ap) { node.connect(ap.input); node = ap.output; }
         if (chain) { node.connect(chain.input); node = chain.output; }
         if (pan) { node.connect(pan); node = pan; }
-        const destBus = busInputs.get(track.output);
-        if (destBus) node.connect(destBus.input); else node.connect(master);
+        const destBus = track.output && track.output !== 'master' ? busInputs.get(track.output) : null;
+        if (destBus) node.connect(destBus.input);
+        else if (!track.output || track.output === 'master') node.connect(master);
 
         // Aux sends (post-fader) → bus input.
         for (const send of track.sends || []) {
@@ -441,15 +443,18 @@ export function useTransport({ docRef, onError }) {
       const dest = liveTracks.get(clip.trackId)?.item?.input;
       const buffer = peekBuffer(clip.audioUrl);
       if (!dest || !buffer) continue;
-      const proc = getProcessedClipBuffer(ctx, clip, buffer, { targetBpm: latestDoc.bpm || 92 });
-      const scale = proc.timeScale || 1; // base seconds → played seconds
+      const clipBpm = bpmAtTime(latestDoc, clip.start) || latestDoc.bpm || 92;
+      const proc = getProcessedClipBuffer(ctx, clip, buffer, { targetBpm: clipBpm });
+      const rate = clipStretchRate(clip, clipBpm) || 1;
+      const scale = proc.timeScale || 1; // base seconds → processed-buffer seconds (1/rate)
       const skipTimeline = Math.max(0, startAt - clip.start);
-      const skipBase = skipTimeline / scale;
-      if (skipBase >= clip.duration - 0.004) continue;
-      const offsetBase = clip.offset + skipBase;
-      if (offsetBase >= buffer.duration - 0.005) continue;
-      const durBase = Math.min(clip.duration - skipBase, buffer.duration - offsetBase);
-      if (durBase <= 0.01) continue;
+      if (skipTimeline >= clip.duration - 0.004) continue;
+      if (clip.offset + skipTimeline * rate >= buffer.duration - 0.005) continue;
+      // Processed timeline: clip.offset maps to clip.offset/rate, then every timeline
+      // second advances one processed second. Play the clip's full timeline length.
+      const startProc = Math.max(0, clip.offset * scale + skipTimeline - proc.windowStart);
+      const remain = Math.min(clip.duration - skipTimeline, proc.buffer.duration - startProc);
+      if (remain <= 0.01) continue;
       const when = playbackStartCtx + Math.max(0, clip.start + skipTimeline - startAt);
       try {
         const src = ctx.createBufferSource();
@@ -463,7 +468,7 @@ export function useTransport({ docRef, onError }) {
         } else {
           src.connect(dest);
         }
-        src.start(when, Math.max(0, offsetBase * scale - proc.windowStart), durBase * scale);
+        src.start(when, startProc, remain);
         sources.push(src);
         scheduled.push(src);
       } catch { /* skip unplayable clip */ }
