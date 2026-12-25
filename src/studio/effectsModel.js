@@ -1,0 +1,206 @@
+/**
+ * Effect-chain data helpers: catalog lookups, param normalization, presets.
+ * A track's effects are stored as [{ id, slug, bypass, params }] (max 20).
+ */
+import { EFFECTS, MAX_EFFECTS_PER_TRACK, NOTE_BEATS, PRESETS } from './effectsCatalog.js';
+
+const effectIds = () => {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return `fx-${crypto.randomUUID()}`;
+  } catch { /* insecure context */ }
+  return `fx-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+};
+
+export function getEffect(slug) {
+  return EFFECTS[slug] || null;
+}
+
+export function paramDef(slug, paramSlug) {
+  const e = EFFECTS[slug];
+  if (!e) return null;
+  return e.params.find((p) => p.slug === paramSlug) || null;
+}
+
+export function defaultParams(slug) {
+  const e = EFFECTS[slug];
+  if (!e) return {};
+  const out = {};
+  for (const p of e.params) out[p.slug] = p.def;
+  return out;
+}
+
+export function normalizeParamValue(def, value) {
+  if (!def) return value;
+  if (def.kind === 'float') {
+    let n = typeof value === 'number' ? value : Number(value);
+    if (!Number.isFinite(n)) n = def.def;
+    if (n < def.min) n = def.min;
+    if (n > def.max) n = def.max;
+    // avoid float dust from persisted JSON
+    return Math.round(n * 1e6) / 1e6;
+  }
+  if (def.kind === 'enum') {
+    const hit = def.choices.some((c) => c[0] === value);
+    return hit ? value : def.def;
+  }
+  if (def.kind === 'bool') {
+    return typeof value === 'boolean' ? value : def.def;
+  }
+  return value;
+}
+
+export function normalizeEffectParams(slug, raw) {
+  const e = EFFECTS[slug];
+  if (!e) return {};
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const out = {};
+  for (const p of e.params) {
+    out[p.slug] = Object.prototype.hasOwnProperty.call(src, p.slug)
+      ? normalizeParamValue(p, src[p.slug])
+      : p.def;
+  }
+  return out;
+}
+
+export function normalizeEffectEntry(raw, usedIds = new Set()) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const slug = raw.slug;
+  if (typeof slug !== 'string' || !EFFECTS[slug]) return null;
+  let id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim().slice(0, 80) : '';
+  if (!id || usedIds.has(id)) {
+    do { id = effectIds(); } while (usedIds.has(id));
+  }
+  usedIds.add(id);
+  return {
+    id,
+    slug,
+    bypass: raw.bypass === true,
+    params: normalizeEffectParams(slug, raw.params),
+  };
+}
+
+export function normalizeEffects(rawList) {
+  const out = [];
+  const used = new Set();
+  if (!Array.isArray(rawList)) return out;
+  for (const raw of rawList) {
+    if (out.length >= MAX_EFFECTS_PER_TRACK) break;
+    const entry = normalizeEffectEntry(raw, used);
+    if (entry) out.push(entry);
+  }
+  return out;
+}
+
+export function makeEffect(slug, overrides = {}) {
+  if (!EFFECTS[slug]) return null;
+  return {
+    id: overrides.id || effectIds(),
+    slug,
+    bypass: Boolean(overrides.bypass),
+    params: normalizeEffectParams(slug, overrides.params),
+  };
+}
+
+/** Convert a factory preset into a fresh effect chain (max 20 entries). */
+export function presetToEffects(presetSlug) {
+  const preset = PRESETS[presetSlug];
+  if (!preset) return [];
+  const out = [];
+  const used = new Set();
+  for (const fx of preset.chain) {
+    if (out.length >= MAX_EFFECTS_PER_TRACK) break;
+    let id = effectIds();
+    while (used.has(id)) id = effectIds();
+    used.add(id);
+    out.push({ id, slug: fx.slug, bypass: Boolean(fx.bypass), params: normalizeEffectParams(fx.slug, fx.params) });
+  }
+  return out;
+}
+
+export function noteSeconds(note, bpm) {
+  const beats = NOTE_BEATS[note] ?? 1;
+  const tempo = Math.min(240, Math.max(40, Number(bpm) || 92));
+  return (beats * 60) / tempo;
+}
+
+/** Structural signature: changes when effects are added, removed or reordered. */
+export function effectStructureKey(effects) {
+  if (!Array.isArray(effects) || !effects.length) return '';
+  return effects.map((e) => `${e.id}/${e.slug}`).join(',');
+}
+
+/** True when the param is active given the effect's current mode selectors. */
+export function isParamVisible(effectSlug, paramSlug, params) {
+  const p = params || {};
+  const unitSelect = p.delayUnitSelection;
+  if (effectSlug === 'pingpongDelay') {
+    if (paramSlug === 'delayTimeSec') return unitSelect === 'delayTimeSec';
+    if (paramSlug === 'delayTimeBeats') return unitSelect !== 'delayTimeSec';
+    if (paramSlug === 'delayOffsetSec') return p.delayOffsetUnitSelection === 'delayOffsetSec';
+    if (paramSlug === 'delayOffsetBeats') return p.delayOffsetUnitSelection !== 'delayOffsetSec';
+  }
+  if (effectSlug === 'beatSyncDelay2') {
+    if (paramSlug === 'delayTime') return unitSelect === 'delayTime';
+    if (paramSlug === 'syncDelay') return unitSelect !== 'delayTime';
+  }
+  if (effectSlug === 'ddelayPlus2') {
+    if (paramSlug === 'delayTimeMsec') return unitSelect === 'delayTimeMsec';
+    if (paramSlug === 'delayTimeBeats') return unitSelect !== 'delayTimeMsec';
+  }
+  if (effectSlug === 'autoFilter') {
+    if (paramSlug === 'lfoRate') return p.lfoRateUnitSelection === 'lfoRate';
+    if (paramSlug === 'syncLfoRate') return p.lfoRateUnitSelection !== 'lfoRate';
+  }
+  if (effectSlug === 'autoPan') {
+    if (paramSlug === 'rateHz') return p.rateUnitSelection === 'rateHz';
+    if (paramSlug === 'rateBeats') return p.rateUnitSelection !== 'rateHz';
+  }
+  if (effectSlug === 'reverser') {
+    if (paramSlug === 'intervalTimeSec') return p.intervalUnitSelection === 'intervalTimeSec';
+    if (paramSlug === 'intervalTimeBeats') return p.intervalUnitSelection !== 'intervalTimeSec';
+  }
+  return true;
+}
+
+/** Human-readable value for a param (BandLab-style display ranges). */
+export function formatParamValue(def, value) {
+  if (!def) return '';
+  if (def.kind === 'bool') return value ? 'On' : 'Off';
+  if (def.kind === 'enum') {
+    const hit = def.choices.find((c) => c[0] === value);
+    return hit ? hit[1] : String(value ?? '');
+  }
+  const n = Number(value);
+  if (!Number.isFinite(n)) return '—';
+  let v = n;
+  const hasDisplayRange = def.dMin !== 0 || def.dMax !== 0;
+  if (hasDisplayRange) {
+    // Display ranges can differ from the stored range (e.g. 0..1 shown as 0..100 %).
+    // Log-scaled params map through their knob position (log space).
+    let t;
+    if (def.scale === 'log' && def.min > 0 && n > 0) t = Math.log(n / def.min) / Math.log(def.max / def.min);
+    else {
+      const span = def.max - def.min;
+      t = span === 0 ? 0 : (n - def.min) / span;
+    }
+    t = Math.min(1, Math.max(0, t));
+    v = def.dMin + t * (def.dMax - def.dMin);
+  }
+  let unit = def.dUnit || '';
+  if (!unit && def.unit && def.unit !== 'unknown') unit = def.unit;
+  if (Math.abs(v) < 0.0005) v = 0;
+  const abs = Math.abs(v);
+  const nearInt = Math.abs(v - Math.round(v)) < 0.005;
+  let decimals;
+  if (abs >= 100) decimals = 0;
+  else if (abs >= 10) decimals = nearInt ? 0 : (Math.abs(v * 10 - Math.round(v * 10)) < 0.005 ? 1 : 2);
+  else if (Number.isInteger(def.step) && def.step >= 1) decimals = 0;
+  else if (nearInt) decimals = 0;
+  else if (Math.abs(v * 10 - Math.round(v * 10)) < 0.005) decimals = 1;
+  else decimals = 2;
+  let text = v.toFixed(decimals);
+  if (text === '-0' || text === '-0.0' || text === '-0.00') text = text.slice(1);
+  return `${text}${unit ? ` ${unit}` : ''}`;
+}
+
+export { MAX_EFFECTS_PER_TRACK };

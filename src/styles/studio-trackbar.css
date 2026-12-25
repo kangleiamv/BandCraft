@@ -1,0 +1,232 @@
+/* ==========================================================================
+   Studio — Track tools bar + selected-clip action bar
+   Replaces the old side Inspector: the timeline owns the whole workspace and
+   the selected track's Effects / Auto-tune (AutoPitch) controls stay one tap
+   away on desktop and mobile.
+   ========================================================================== */
+
+/* -------------------------------------------------------------------------- */
+/* Track tools bar                                                            */
+/* -------------------------------------------------------------------------- */
+
+.st-trackbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 5px 10px;
+  background: #0d1015;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  white-space: nowrap;
+}
+.st-trackbar::-webkit-scrollbar { display: none; }
+.st-trackbar > * { flex: none; }
+
+.st-trackbar-who {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 44px;
+  max-width: 168px;
+  flex: 0 1 auto;
+  height: 30px;
+  padding-right: 4px;
+  color: rgba(255, 255, 255, 0.78);
+}
+.st-trackbar-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  box-shadow: 0 0 8px -1px currentColor;
+}
+.st-trackbar-name {
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.st-tb-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.055);
+  color: rgba(255, 255, 255, 0.86);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background 0.14s, color 0.14s, border-color 0.14s, box-shadow 0.14s;
+}
+.st-tb-btn:hover { background: rgba(255, 255, 255, 0.11); color: #fff; }
+.st-tb-btn:focus-visible { outline: 2px solid var(--red); outline-offset: 2px; }
+.st-tb-btn svg { flex: none; }
+.st-tb-btn em {
+  font-style: normal;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.32);
+  color: rgba(255, 255, 255, 0.7);
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Effects */
+.st-tb-fx {
+  border-color: rgba(241, 44, 24, 0.3);
+  background: rgba(241, 44, 24, 0.11);
+  color: #ffb4a6;
+}
+.st-tb-fx:hover { background: rgba(241, 44, 24, 0.22); border-color: rgba(241, 44, 24, 0.48); color: #fff; }
+.st-tb-fx.has-fx em { background: var(--red); color: #fff; }
+.st-tb-fx.is-on {
+  background: var(--red);
+  border-color: var(--red);
+  color: #fff;
+  box-shadow: 0 4px 14px rgba(241, 44, 24, 0.34);
+}
+.st-tb-fx.is-on em { background: rgba(0, 0, 0, 0.3); color: #fff; }
+
+/* Auto-tune (AutoPitch) */
+.st-tb-ap {
+  border-color: rgba(168, 85, 247, 0.32);
+  background: rgba(168, 85, 247, 0.12);
+  color: #d8b4fe;
+}
+.st-tb-ap:hover { background: rgba(168, 85, 247, 0.22); border-color: rgba(168, 85, 247, 0.5); color: #fff; }
+.st-tb-ap.has-ap { color: #fff; }
+.st-tb-ap.has-ap em { background: rgba(52, 211, 153, 0.22); color: #6ee7b7; }
+.st-tb-ap.is-on {
+  background: #7c3aed;
+  border-color: #7c3aed;
+  color: #fff;
+  box-shadow: 0 4px 14px rgba(124, 58, 237, 0.36);
+}
+.st-tb-ap.is-on em { background: rgba(0, 0, 0, 0.3); color: #fff; }
+.st-tb-ap.is-on.has-ap em { background: rgba(52, 211, 153, 0.26); color: #a7f3d0; }
+
+/* Instruments (shown for instrument tracks) */
+.st-tb-inst {
+  border-color: rgba(236, 72, 153, 0.32);
+  background: rgba(236, 72, 153, 0.12);
+  color: #f9a8d4;
+}
+.st-tb-inst:hover { background: rgba(236, 72, 153, 0.24); border-color: rgba(236, 72, 153, 0.5); color: #fff; }
+
+/* -------------------------------------------------------------------------- */
+/* Selected-clip floating action bar                                          */
+/* -------------------------------------------------------------------------- */
+
+.st-clipbar {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  transform: translateX(-50%);
+  z-index: 45;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100% - 14px);
+  padding: 4px;
+  border-radius: 14px;
+  background: rgba(18, 21, 27, 0.95);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.58);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  overflow-x: auto;
+  scrollbar-width: none;
+  animation: st-clipbar-in 0.18s var(--ease) both;
+}
+@keyframes st-clipbar-in {
+  from { opacity: 0; transform: translateX(-50%) translateY(6px) scale(0.96); }
+  to { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
+}
+.st-clipbar::-webkit-scrollbar { display: none; }
+.st-clipbar > * { flex: none; }
+.st-clipbar-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 150px;
+  padding: 0 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.62);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.st-cb-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.88);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background 0.14s, color 0.14s, border-color 0.14s, opacity 0.14s;
+}
+.st-cb-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); color: #fff; }
+.st-cb-btn:focus-visible { outline: 2px solid var(--red); outline-offset: 2px; }
+.st-cb-btn:disabled { opacity: 0.36; cursor: not-allowed; }
+.st-cb-btn svg { flex: none; }
+.st-cb-btn.is-midi {
+  background: rgba(236, 72, 153, 0.16);
+  border-color: rgba(236, 72, 153, 0.34);
+  color: #fbcfe8;
+}
+.st-cb-btn.is-midi:hover:not(:disabled) { background: rgba(236, 72, 153, 0.28); color: #fff; }
+.st-cb-btn.danger { color: #ff9489; }
+.st-cb-btn.danger:hover:not(:disabled) {
+  background: rgba(241, 44, 24, 0.18);
+  border-color: rgba(241, 44, 24, 0.36);
+  color: #ffb4aa;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Responsive                                                                 */
+/* -------------------------------------------------------------------------- */
+
+@media (max-width: 680px) {
+  /* Keep the empty-timeline card reachable inside the full-height timeline. */
+  .st-empty { align-items: flex-start; overflow-y: auto; }
+  .st-empty-card { margin: auto 0; }
+  .st-tl-inner { padding-bottom: 62px; }
+}
+
+@media (max-width: 560px) {
+  .st-trackbar { min-height: 42px; padding: 5px 8px; gap: 5px; }
+  .st-trackbar-who { max-width: 112px; min-width: 28px; }
+  .st-tb-btn { height: 32px; padding: 0 9px; gap: 5px; font-size: 11.5px; }
+  .st-clipbar { bottom: 8px; max-width: calc(100% - 10px); }
+  .st-clipbar-name { display: none; }
+  .st-cb-btn { height: 32px; padding: 0 8px; gap: 4px; font-size: 11px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .st-clipbar { animation: none; }
+}
