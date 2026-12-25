@@ -9,6 +9,7 @@ import { createAutoPitchChain } from './autopitch.js';
 import { getInstrument } from './instrumentsCatalog.js';
 import { scheduleInstrumentNote } from './instruments.js';
 import { docContentEnd } from './model.js';
+import { getTunedClipBuffer } from './vocalTune.js';
 
 export function useTransport({ docRef, onError }) {
   const [playing, setPlaying] = useState(false);
@@ -231,10 +232,13 @@ export function useTransport({ docRef, onError }) {
       if (dur <= 0.01) continue;
       const when = startCtxTime + Math.max(0, clip.start - startAt);
       try {
+        // Vocal Tune Studio: play the PSOLA-rendered window when the clip has
+        // active tuning; otherwise this is the original buffer (windowStart 0).
+        const tuned = getTunedClipBuffer(ctx, clip, buffer);
         const src = ctx.createBufferSource();
-        src.buffer = buffer;
+        src.buffer = tuned.buffer;
         src.connect(dest);
-        src.start(when, offset, dur);
+        src.start(when, Math.max(0, offset - tuned.windowStart), dur);
         sources.push(src);
         scheduled.push(src);
       } catch { /* skip unplayable clip */ }

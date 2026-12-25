@@ -7,6 +7,7 @@ import {
   DEFAULT_INSTRUMENT_ID, getInstrument, instrumentExists, normalizeInstrumentControls,
 } from './instrumentsCatalog.js';
 import { defaultAutoPitch, normalizeAutoPitch } from './autopitchCatalog.js';
+import { normalizeVocalTune } from './vocalTuneCatalog.js';
 
 export const TRACK_H = 92;
 export const MIN_CLIP = 0.2;
@@ -190,6 +191,7 @@ export function normalizeDoc(raw) {
     const sourceDuration = Number.isFinite(declaredSource) && declaredSource > 0
       ? Math.max(offset + duration, declaredSource)
       : offset + duration;
+    const finalSource = round3(sourceDuration);
     clips.push({
       id,
       trackId: c.trackId,
@@ -198,9 +200,10 @@ export function normalizeDoc(raw) {
       start: round3(Math.max(0, clampNum(c.start, 0, 3600, 0))),
       offset: round3(offset),
       duration: round3(duration),
-      sourceDuration: round3(sourceDuration),
+      sourceDuration: finalSource,
       peaks: cleanPeaks(c.peaks),
       kind: ['beat', 'vocal', 'file', 'remix'].includes(c.kind) ? c.kind : 'file',
+      vocalTune: normalizeVocalTune(c.vocalTune, finalSource),
     });
   }
   return { version: 1, bpm, tracks, clips };
@@ -228,6 +231,7 @@ export function serializeClip(c) {
   return {
     id: c.id, trackId: c.trackId, name: c.name, audioUrl: c.audioUrl, start: c.start, offset: c.offset,
     duration: c.duration, sourceDuration: c.sourceDuration, peaks: c.peaks, kind: c.kind,
+    vocalTune: normalizeVocalTune(c.vocalTune, c.sourceDuration),
   };
 }
 

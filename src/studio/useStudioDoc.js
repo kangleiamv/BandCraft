@@ -24,6 +24,8 @@ import {
   normalizeDoc, normalizeMidiNotes, round3, safeFileName, savePayload, serializeSave, snapTime, trackColorAt, uid,
 } from './model.js';
 import { useTransport } from './transport.js';
+import { analyzeTuneAudio } from './vocalTuneAnalysis.js';
+import { normalizeTuneNotes, normalizeVocalTune } from './vocalTuneCatalog.js';
 
 function snapshot(d) {
   return { title: d.title, bpm: d.bpm, tracks: d.tracks, clips: d.clips };
@@ -64,6 +66,7 @@ function pickClipFields(src) {
   return {
     id: src.id, trackId: src.trackId, name: src.name, audioUrl: src.audioUrl, start: src.start,
     offset: src.offset, duration: src.duration, sourceDuration: src.sourceDuration, peaks: src.peaks, kind: src.kind,
+    vocalTune: src.vocalTune,
   };
 }
 
@@ -111,6 +114,7 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
   const lastInstPushRef = useRef({ key: '', t: 0 });
   const lastApPushRef = useRef({ key: '', t: 0 });
   const lastNotesPushRef = useRef({ key: '', t: 0 });
+  const lastVtPushRef = useRef({ key: '', t: 0 });
   const midiRecRef = useRef(null);
   const midiRecordingRef = useRef(false);
   const apMaskRef = useRef('');
@@ -703,6 +707,113 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
     });
     return updated;
   }, [patchDocLive, pushHistory]);
+
+  /* ------------------------------------------------------------------ */
+  /* Vocal Tune Studio                                                   */
+  /* ------------------------------------------------------------------ */
+
+  /**
+   * Update an audio clip's persisted Vocal Tune document (per-note pitch, time,
+   * Retune Time/Amount, Volume, Formant corr., Vibrato, key/scale, power...).
+   * `updater` is a patch object or (currentTune) => nextTune. Consecutive tweaks
+   * with the same coalesceKey fold into one undo step (slider / drag gestures).
+   * Returns the updated clip or the unchanged clip when nothing changed.
+   */
+  const updateClipVocalTune = useCallback((clipId, updater, { coalesceKey = null, coalesceMs = 900 } = {}) => {
+    const cur = docRef.current;
+    const clip = cur?.clips.find((c) => c.id === clipId);
+    if (!cur || !clip || clip.kind === 'midi') return null;
+    const before = normalizeVocalTune(clip.vocalTune, clip.sourceDuration);
+    const apply = (base) => {
+      const raw = typeof updater === 'function' ? updater(base) : { ...base, ...(updater || {}) };
+      return normalizeVocalTune(raw, clip.sourceDuration);
+    };
+    const candidate = apply(before);
+    if (JSON.stringify(candidate) === JSON.stringify(before)) return clip;
+    const now = Date.now();
+    const key = coalesceKey ? `${clipId}:${coalesceKey}` : '';
+    const last = lastVtPushRef.current;
+    if (key && last.key === key && now - last.t < coalesceMs) {
+      last.t = now;
+    } else {
+      pushHistory();
+      lastVtPushRef.current = key ? { key, t: now } : { key: '', t: 0 };
+    }
+    let updated = null;
+    patchDocLive((c) => {
+      const target = c.clips.find((x) => x.id === clipId);
+      if (!target || target.kind === 'midi') return c;
+      const base = normalizeVocalTune(target.vocalTune, target.sourceDuration);
+      const nextTune = apply(base);
+      if (JSON.stringify(nextTune) === JSON.stringify(base)) return c;
+      updated = { ...target, vocalTune: nextTune };
+      return { ...c, clips: c.clips.map((x) => (x.id === clipId ? updated : x)) };
+    });
+    return updated || clip;
+  }, [patchDocLive, pushHistory]);
+
+  /**
+   * Analyze an audio clip with real YIN pitch tracking + onset slicing and
+   * replace its Vocal Tune notes. Pitched audio becomes editable notes (targets
+   * snapped to key/scale in Auto mode, chromatic in Manual); unpitched audio
+   * (drums, percussion, any material) becomes timing slices. One undo step.
+   */
+  const analyzeClipVocalTune = useCallback(async (clipId, opts = {}) => {
+    const cur = docRef.current;
+    const clip = cur?.clips.find((c) => c.id === clipId);
+    if (!cur || !clip || clip.kind === 'midi' || !clip.audioUrl) return null;
+    const tune = normalizeVocalTune(clip.vocalTune, clip.sourceDuration);
+    const auto = opts.auto === undefined ? tune.auto : Boolean(opts.auto);
+    const key = opts.key || tune.key;
+    const scale = opts.scale || tune.scale;
+    let buffer = peekBuffer(clip.audioUrl);
+    if (!buffer) {
+      try {
+        buffer = await loadAudioBuffer(clip.audioUrl);
+      } catch {
+        toast('Could not load this clip’s audio for analysis.', 'error');
+        return null;
+      }
+    }
+    if (!buffer) return null;
+    // Clip may have been deleted or the project closed while decoding.
+    const latest = docRef.current?.clips.find((c) => c.id === clipId);
+    if (!latest || latest.kind === 'midi') return null;
+    const start = Math.max(0, Math.min(buffer.duration, Number(latest.offset) || 0));
+    const end = Math.max(start, Math.min(buffer.duration, (Number(latest.offset) || 0) + (Number(latest.duration) || 0)));
+    let res;
+    try {
+      res = analyzeTuneAudio(buffer, { start, end, auto, key, scale });
+    } catch (err) {
+      console.warn('[vocal-tune] analysis failed', err);
+      toast('Analysis failed on this clip — try a shorter or cleaner section.', 'error');
+      return null;
+    }
+    const mode = res.mode;
+    if (!res.notes.length) {
+      toast('Nothing to tune here yet — record or import a vocal take or any audio clip first.', 'info');
+      return { mode: 'empty', count: 0, truncated: false, auto, key, scale };
+    }
+    const nextNotes = normalizeTuneNotes(res.notes, latest.sourceDuration);
+    runEdit((c) => {
+      const target = c.clips.find((x) => x.id === clipId);
+      if (!target || target.kind === 'midi') return c;
+      const prev = normalizeVocalTune(target.vocalTune, target.sourceDuration);
+      const nextTune = normalizeVocalTune({
+        ...prev, enabled: true, auto, key, scale, analyzed: true, notes: nextNotes,
+      }, target.sourceDuration);
+      return { ...c, clips: c.clips.map((x) => (x.id === clipId ? { ...x, vocalTune: nextTune } : x)) };
+    });
+    lastVtPushRef.current = { key: '', t: 0 };
+    const n = res.notes.length;
+    const trunc = res.truncated ? ' (first 90 seconds analyzed)' : '';
+    if (mode === 'slices') {
+      toast(`Found ${n} timing slice${n === 1 ? '' : 's'} — adjust timing and volume per slice${trunc}`, 'success');
+    } else {
+      toast(`Analyzed ${n} pitch note${n === 1 ? '' : 's'} — tune pitch, time, tone and vibrato per note${trunc}`, 'success');
+    }
+    return { mode, count: n, truncated: Boolean(res.truncated), auto, key, scale };
+  }, [docRef, loadAudioBuffer, peekBuffer, runEdit, toast]);
 
   /* ------------------------------------------------------------------ */
   /* Title + tempo                                                       */
@@ -1372,6 +1483,7 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
     addTrack, addInstrumentTrack, deleteTrack, renameTrack, toggleMute, toggleSolo, setTrackVolume, commitClip, deleteClip, duplicateClip, splitClip,
     setTrackInstrument, setInstrumentControls, resetInstrumentControls,
     setTrackAutoPitch, detectAutoPitchKey, updateMidiNotes,
+    updateClipVocalTune, analyzeClipVocalTune,
     addEffect, applyPreset, removeEffect, toggleEffectBypass, setEffectParam, moveEffect, clearTrackEffects,
     handleDropFiles, handleImportFiles, handleAddBeat, handleRecorded, handleMixdown, handlePublish,
     openBeat, openRecord, openPublish, reload,

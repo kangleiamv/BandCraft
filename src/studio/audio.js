@@ -7,6 +7,7 @@ import { createEffectChain } from './effects.js';
 import { createAutoPitchChain } from './autopitch.js';
 import { getInstrument } from './instrumentsCatalog.js';
 import { scheduleInstrumentNote } from './instruments.js';
+import { getTunedClipBuffer } from './vocalTune.js';
 
 let sharedCtx = null;
 
@@ -298,10 +299,13 @@ export async function renderMix(tracks, clips, { bpm = 92, resolveBuffer = loadA
     const dest = trackGains.get(e.track?.id);
     if (!dest) continue;
     try {
+      // Vocal Tune Studio: offline mixdown hears the exact same PSOLA-rendered
+      // buffer as live playback (windowStart shifts the source read position).
+      const tuned = getTunedClipBuffer(ctx, e.clip, e.buffer);
       const src = ctx.createBufferSource();
-      src.buffer = e.buffer;
+      src.buffer = tuned.buffer;
       src.connect(dest);
-      src.start(e.start, e.offset, e.dur);
+      src.start(e.start, Math.max(0, e.offset - tuned.windowStart), e.dur);
     } catch (err) {
       console.warn('[mix] could not schedule audio clip', err);
     }
