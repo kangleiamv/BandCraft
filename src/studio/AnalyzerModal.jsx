@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Activity, BarChart3, Layers, Loader2, Mic2, Square, Waves } from 'lucide-react';
+import { Activity, BarChart3, Layers, Loader2, Mic2, Music2, Square, Waves } from 'lucide-react';
 import Modal from '../components/Modal.jsx';
 import { getAudioContext, loadAudioBuffer, renderMix, resumeAudio } from './audio.js';
 import { detectPitch, spectrumBands, tuneInfoFromFreq } from './tuner.js';
+import { detectKey } from './keyDetect.js';
 import { useI18n } from './I18nContext.jsx';
 
 const BANDS = 48;
@@ -175,6 +176,10 @@ export default function AnalyzerModal({ open, onClose, doc, playhead = 0 }) {
   const [peak, setPeak] = useState(MIN_DB);
   const [progress, setProgress] = useState(0);
   const [hasData, setHasData] = useState(false);
+  const [keyBusy, setKeyBusy] = useState(false);
+  const [keyResult, setKeyResult] = useState(null);
+  // Channels of the last rendered project mix, reused by Detect key while the doc is unchanged.
+  const mixDataRef = useRef(null);
 
   const canvasRef = useRef(null);
   const rafRef = useRef(0);
@@ -202,7 +207,10 @@ export default function AnalyzerModal({ open, onClose, doc, playhead = 0 }) {
   }, [teardown]);
 
   useEffect(() => {
-    if (!open) { teardown(); setStatus('Ready'); setProgress(0); historyRef.current = []; bandsRef.current = null; setHasData(false); }
+    if (!open) {
+      teardown(); setStatus('Ready'); setProgress(0); historyRef.current = []; bandsRef.current = null; setHasData(false);
+      setKeyResult(null); setKeyBusy(false); mixDataRef.current = null;
+    }
   }, [open, teardown]);
 
   const paint = useCallback(() => {
@@ -290,6 +298,7 @@ export default function AnalyzerModal({ open, onClose, doc, playhead = 0 }) {
       const channels = [buffer.getChannelData(0), buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : buffer.getChannelData(0)];
       const sr = buffer.sampleRate;
       const duration = buffer.duration;
+      mixDataRef.current = { doc, channels, sr };
       historyRef.current = [];
       setRendering(false); setRunning(true);
       setStatus(`Project mix · ${duration.toFixed(1)}s`);
@@ -320,6 +329,41 @@ export default function AnalyzerModal({ open, onClose, doc, playhead = 0 }) {
     }
   }, [doc, open, playhead, pushBands, teardown]);
 
+  const detectMixKey = useCallback(async () => {
+    if (!doc || !doc.clips?.length) {
+      setKeyResult({ error: 'Add audio to the timeline first — there is nothing to analyze yet.' });
+      return;
+    }
+    setKeyBusy(true);
+    setKeyResult(null);
+    try {
+      let data = mixDataRef.current && mixDataRef.current.doc === doc ? mixDataRef.current : null;
+      if (!data) {
+        await resumeAudio();
+        const mix = await renderMix(doc.tracks, doc.clips, {
+          bpm: doc.bpm, resolveBuffer: loadAudioBuffer, timeSignature: doc.timeSignature, tempoMap: doc.tempoMap,
+          masterEffects: doc.masterEffects, buses: doc.buses, groups: doc.groups, settings: doc.settings, sampleRate: 44100,
+        });
+        const buffer = mix.buffer;
+        data = {
+          doc,
+          sr: buffer.sampleRate,
+          channels: [buffer.getChannelData(0), buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : buffer.getChannelData(0)],
+        };
+        mixDataRef.current = data;
+      }
+      // Let the busy state paint before the synchronous FFT analysis runs.
+      await new Promise((r) => setTimeout(r, 30));
+      const est = detectKey(data.channels, data.sr);
+      if (!aliveRef.current || !open) return;
+      setKeyResult(est ? { est } : { empty: true });
+    } catch (err) {
+      if (aliveRef.current) setKeyResult({ error: err?.message || 'Could not analyze the mix for a key.' });
+    } finally {
+      if (aliveRef.current) setKeyBusy(false);
+    }
+  }, [doc, open]);
+
   if (!open) return null;
   const start = () => (source === 'mix' ? startMix() : startMic());
 
@@ -328,7 +372,7 @@ export default function AnalyzerModal({ open, onClose, doc, playhead = 0 }) {
       open={open}
       onClose={() => { teardown(); onClose?.(); }}
       title={`${tr('analyzer')} & Tuner`}
-      subtitle="Live 2D/3D spectrum visualization plus a chromatic tuner — analyze your microphone input or the full project mix."
+      subtitle="Live 2D/3D spectrum visualization, a chromatic tuner and musical key detection — analyze your microphone input or the full project mix."
       size="xl"
       footer={<div className="st-modal-foot"><span className="st-hint">Tip: the tuner works best on a single sustained note or voice.</span><button type="button" className="btn btn-dark" onClick={() => { teardown(); onClose?.(); }}>{tr('close')}</button></div>}
     >
@@ -350,6 +394,16 @@ export default function AnalyzerModal({ open, onClose, doc, playhead = 0 }) {
               {rendering ? 'Rendering…' : source === 'mix' ? 'Analyze mix' : 'Start analyzer'}
             </button>
           )}
+          <button
+            type="button"
+            className="btn btn-outline-dark btn-sm an-key-btn"
+            onClick={detectMixKey}
+            disabled={keyBusy || rendering}
+            title="Estimate the project mix's musical key and scale (Krumhansl–Kessler profile)"
+          >
+            {keyBusy ? <Loader2 size={14} className="spin" /> : <Music2 size={14} />}
+            {keyBusy ? 'Detecting key…' : 'Detect key'}
+          </button>
           <span className="an-status">{status}{running && source === 'mix' ? ` · ${progress}%` : ''}</span>
         </div>
         <div className="an-canvas-wrap">
@@ -359,6 +413,38 @@ export default function AnalyzerModal({ open, onClose, doc, playhead = 0 }) {
           )}
         </div>
         <TunerReadout info={tuner} active={running} />
+        {keyResult ? (
+          <div className={`an-key ${keyResult.est ? (keyResult.est.sure ? 'is-sure' : 'is-unsure') : 'is-empty'}`} role="status" aria-live="polite">
+            {keyResult.est ? (
+              <>
+                <div className="an-key-main">
+                  <span className="an-key-ico" aria-hidden="true"><Music2 size={16} /></span>
+                  <div className="an-key-title">
+                    <span className="an-key-label">Detected key — project mix</span>
+                    <strong className="an-key-name">{keyResult.est.name}</strong>
+                  </div>
+                  <span className={`an-key-badge ${keyResult.est.sure ? 'is-sure' : ''}`}>
+                    {keyResult.est.sure ? 'Confident' : 'Best guess'}
+                  </span>
+                </div>
+                <div className="an-key-meta">
+                  <span>Fit <em>{Math.round(keyResult.est.confidence * 100)}%</em></span>
+                  <span>Runner-up <em>{keyResult.est.other.name}</em> · {Math.round(keyResult.est.secondConfidence * 100)}%</span>
+                  <span className="an-key-scale">Third {keyResult.est.minor ? 'minor' : 'major'} · Krumhansl–Kessler profile</span>
+                </div>
+                <p className="an-key-hint">
+                  {keyResult.est.sure
+                    ? 'The mix fits this key clearly across its full length.'
+                    : 'Close call — the mix may hover between this key and a relative or parallel key, or change key partway through.'}
+                </p>
+              </>
+            ) : keyResult.empty ? (
+              <p className="an-key-hint">No clear pitched content was found in the mix (silence or unpitched audio), so there is no key to report.</p>
+            ) : (
+              <p className="an-key-hint">{keyResult.error}</p>
+            )}
+          </div>
+        ) : null}
       </div>
     </Modal>
   );

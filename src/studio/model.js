@@ -73,7 +73,8 @@ export const DEFAULT_SETTINGS = {
   exportFormat: 'wav', bitDepth: 24, float: null, sampleRate: 44100, stems: false,
   language: 'en',
 };
-export const EXPORT_FORMATS = ['wav', 'aiff'];
+export const EXPORT_FORMATS = ['wav', 'aiff', 'flac'];
+export const FLAC_DEPTHS = ['16', '24'];
 export const EXPORT_SAMPLE_RATES = [44100, 48000, 96000, 192000];
 export const EXPORT_DEPTHS = ['16', '24', '32', '32f', '64f'];
 
@@ -99,9 +100,9 @@ export function normalizeSettings(raw) {
     monitoring: Boolean(r.monitoring),
     inputDevice: typeof r.inputDevice === 'string' ? r.inputDevice.slice(0, 120) : '',
     outputDevice: typeof r.outputDevice === 'string' ? r.outputDevice.slice(0, 120) : '',
-    exportFormat: r.exportFormat === 'aiff' ? 'aiff' : 'wav',
-    bitDepth,
-    float: depth === '32f' ? '32f' : depth === '64f' ? '64f' : null,
+    exportFormat: ['wav', 'aiff', 'flac'].includes(r.exportFormat) ? r.exportFormat : 'wav',
+    bitDepth: r.exportFormat === 'flac' ? (depth === '16' ? 16 : 24) : bitDepth,
+    float: r.exportFormat === 'flac' ? null : depth === '32f' ? '32f' : depth === '64f' ? '64f' : null,
     sampleRate: EXPORT_SAMPLE_RATES.includes(rate) ? rate : 44100,
     stems: Boolean(r.stems),
     language: typeof r.language === 'string' && /^[a-z]{2}$/.test(r.language) ? r.language : 'en',
@@ -161,12 +162,22 @@ function normalizeSends(raw, busIds) {
 }
 
 function audioClipExtras(c) {
+  const dur = clampNum(c.duration, MIN_CLIP, 1800, 1);
+  let fadeIn = clampNum(c.fadeIn, 0, 1800, 0);
+  let fadeOut = clampNum(c.fadeOut, 0, 1800, 0);
+  // Fades live inside the clip window: together they can cover at most its full length.
+  if (fadeIn + fadeOut > dur) {
+    const k = dur / (fadeIn + fadeOut);
+    fadeIn *= k; fadeOut *= k;
+  }
   return {
     gain: Math.round(clampNum(c.gain, 0, 4, 1) * 100) / 100,
     timeStretch: Math.round(clampNum(c.timeStretch, 0.25, 4, 1) * 100) / 100,
     pitchShift: Math.round(clampNum(c.pitchShift, -24, 24, 0) * 100) / 100,
     followTempo: Boolean(c.followTempo),
     origBpm: Math.round(clampNum(c.origBpm, 0, 240, 0)),
+    fadeIn: Math.round(fadeIn * 1000) / 1000,
+    fadeOut: Math.round(fadeOut * 1000) / 1000,
   };
 }
 

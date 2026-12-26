@@ -11,6 +11,7 @@
  */
 import { zipStore, unzipStore } from './zip.js';
 import { encodeWavPCM, encodeAiff, resampleChannels } from './audioTools.js';
+import { encodeFlac } from './flacEncoder.js';
 
 export const PROJECT_FORMAT = 'bandlab-project';
 export const PROJECT_VERSION = 1;
@@ -141,7 +142,8 @@ function channelsFromBuffer(buffer) {
 /** Normalized export options stored in project settings. */
 export function resolveExportOptions(settings = {}, overrides = {}) {
   const s = { ...(settings || {}), ...(overrides || {}) };
-  const format = s.format === 'aiff' || s.exportFormat === 'aiff' ? 'aiff' : 'wav';
+  const rawFormat = overrides.format ?? s.format ?? s.exportFormat;
+  const format = rawFormat === 'aiff' || rawFormat === 'flac' ? rawFormat : 'wav';
   let depth = s.depth ?? s.bitDepth ?? '24';
   depth = String(depth);
   let float = null;
@@ -151,6 +153,8 @@ export function resolveExportOptions(settings = {}, overrides = {}) {
   else if (depth === '16') depth = 16;
   else depth = 24;
   if (format === 'aiff') { depth = 16; float = null; }
+  // FLAC in Honeydew's writer is integer PCM only: 16 or 24 bit.
+  if (format === 'flac') { depth = String(depth) === '16' ? 16 : 24; float = null; }
   const rate = [44100, 48000, 96000, 192000].includes(Number(s.sampleRate)) ? Number(s.sampleRate) : 44100;
   return { format, bitDepth: depth, float, sampleRate: rate };
 }
@@ -170,11 +174,12 @@ export function encodeMixBuffer(buffer, opts = {}) {
   if (sourceRate > 0 && sourceRate !== rate) channels = resampleChannels(channels, sourceRate / rate);
   let bytes;
   if (o.format === 'aiff') bytes = encodeAiff(channels, rate);
+  else if (o.format === 'flac') bytes = encodeFlac(channels, rate, { bitDepth: o.bitDepth, tags: opts.tags || null });
   else {
     const wavOpts = o.float ? { bitDepth: o.bitDepth, float: o.float } : { bitDepth: o.bitDepth };
     bytes = encodeWavPCM(channels, rate, wavOpts);
   }
-  const mime = o.format === 'aiff' ? 'audio/aiff' : 'audio/wav';
+  const mime = o.format === 'aiff' ? 'audio/aiff' : o.format === 'flac' ? 'audio/flac' : 'audio/wav';
   return { bytes, blob: new Blob([bytes], { type: mime }), mime, ext: o.format, options: o, label: exportLabel(o) };
 }
 

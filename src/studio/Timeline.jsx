@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AudioLines, AudioWaveform, Copy, Drum, KeyboardMusic, Mic2, Pencil, Plus, Scissors, SlidersHorizontal, Sparkles, Trash2, UploadCloud, Volume2, Wand2,
+  AudioLines, AudioWaveform, Copy, Drum, KeyboardMusic, Mic2, Pencil, Plus, Scissors, SlidersHorizontal, Sparkles, Trash2, UploadCloud, Volume2, Wand2, Waves,
 } from 'lucide-react';
+import { clipFadeLengths } from './audio.js';
 import { MAX_EFFECTS_PER_TRACK } from './effectsCatalog.js';
 import { getInstrument } from './instrumentsCatalog.js';
 import {
@@ -25,10 +26,14 @@ function audioFilesFrom(list) {
 
 const KIND_LABEL = { beat: 'Beat', vocal: 'Voice', file: 'Audio', remix: 'Remix', midi: 'MIDI' };
 
-const ClipView = React.memo(function ClipView({ clip, zoom, selected, onClipDown, onTrimDown, onOpenMidi, onOpenVocalTune }) {
+const ClipView = React.memo(function ClipView({ clip, zoom, selected, onClipDown, onTrimDown, onFadeDown, onFadeReset, onOpenMidi, onOpenVocalTune }) {
   const width = Math.max(14, clip.duration * zoom);
   const left = clip.start * zoom;
   const isMidi = clip.kind === 'midi';
+  const fades = isMidi ? { fadeIn: 0, fadeOut: 0 } : clipFadeLengths(clip);
+  const fadeInPx = Math.min(width, fades.fadeIn * zoom);
+  const fadeOutPx = Math.min(width, fades.fadeOut * zoom);
+  const showFadeHandles = selected && !isMidi && width >= 34;
   const bars = Math.max(16, Math.min(170, Math.round(width / 4)));
   const waveD = useMemo(() => (isMidi ? '' : waveformPath(clip.peaks, bars)), [isMidi, clip.peaks, bars]);
   const label = KIND_LABEL[clip.kind] || 'Audio';
@@ -97,6 +102,36 @@ const ClipView = React.memo(function ClipView({ clip, zoom, selected, onClipDown
         </div>
       )}
       {!isMidi && (
+        <>
+          <span className="st-fade-shade st-fade-shade-in" aria-hidden="true" style={{ width: `${fadeInPx}px`, clipPath: 'polygon(0 0, 100% 0, 0 100%)' }} />
+          <span className="st-fade-shade st-fade-shade-out" aria-hidden="true" style={{ width: `${fadeOutPx}px`, clipPath: 'polygon(0 0, 100% 0, 100% 100%)' }} />
+        </>
+      )}
+      {showFadeHandles && (
+        <>
+          <button
+            type="button"
+            className="st-fade-handle st-fade-handle-in"
+            tabIndex={-1}
+            style={{ left: `${Math.max(12, Math.min(width - 12, fadeInPx))}px` }}
+            aria-label={`Fade in for ${clip.name}: ${fades.fadeIn.toFixed(2)} seconds. Drag to change, double-click to reset.`}
+            title={`Fade in ${fades.fadeIn.toFixed(2)} s — drag to change, double-click to reset`}
+            onPointerDown={(e) => { e.stopPropagation(); onFadeDown?.(e, clip, 'in'); }}
+            onDoubleClick={(e) => { e.stopPropagation(); e.preventDefault(); onFadeReset?.(clip, 'in'); }}
+          ><i><Waves size={8} aria-hidden="true" /></i></button>
+          <button
+            type="button"
+            className="st-fade-handle st-fade-handle-out"
+            tabIndex={-1}
+            style={{ left: `${Math.max(12, Math.min(width - 12, width - fadeOutPx))}px` }}
+            aria-label={`Fade out for ${clip.name}: ${fades.fadeOut.toFixed(2)} seconds. Drag to change, double-click to reset.`}
+            title={`Fade out ${fades.fadeOut.toFixed(2)} s — drag to change, double-click to reset`}
+            onPointerDown={(e) => { e.stopPropagation(); onFadeDown?.(e, clip, 'out'); }}
+            onDoubleClick={(e) => { e.stopPropagation(); e.preventDefault(); onFadeReset?.(clip, 'out'); }}
+          ><i><Waves size={8} aria-hidden="true" /></i></button>
+        </>
+      )}
+      {!isMidi && (
         <button
           type="button"
           className="st-trim st-trim-l"
@@ -121,7 +156,7 @@ const ClipView = React.memo(function ClipView({ clip, zoom, selected, onClipDown
 /* ------------------------------------------------------------------ */
 
 const Lane = React.memo(function Lane({
-  track, index, clips, zoom, selectedClipId, dropTarget, onClipDown, onTrimDown, onLaneDown, onLaneSeek, onOpenMidi, onOpenVocalTune,
+  track, index, clips, zoom, selectedClipId, dropTarget, onClipDown, onTrimDown, onFadeDown, onFadeReset, onLaneDown, onLaneSeek, onOpenMidi, onOpenVocalTune,
 }) {
   const isInst = track.type === 'instrument';
   return (
@@ -149,6 +184,8 @@ const Lane = React.memo(function Lane({
           selected={selectedClipId === clip.id}
           onClipDown={onClipDown}
           onTrimDown={onTrimDown}
+          onFadeDown={onFadeDown}
+          onFadeReset={onFadeReset}
           onOpenMidi={onOpenMidi}
           onOpenVocalTune={onOpenVocalTune}
         />
@@ -661,6 +698,88 @@ export default function Timeline({
     window.addEventListener('keydown', onKey);
   }, [onCommitClip, onSelectClip]);
 
+  /* --------------------------- Clip fade handles ------------------------- */
+
+  const startFade = useCallback((e, clip, side) => {
+    if (e.button !== undefined && e.button !== 0) return;
+    const handle = e.currentTarget;
+    const el = handle.closest('.st-clip');
+    if (!el) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const z = zoomRef.current || 1;
+    onSelectClip(clip.id, clip.trackId);
+    const dur = Math.max(0, Number(clip.duration) || 0);
+    const width = Math.max(14, dur * z);
+    const { fadeIn, fadeOut } = clipFadeLengths(clip);
+    const base = side === 'in' ? fadeIn : fadeOut;
+    const max = Math.max(0, side === 'in' ? dur - fadeOut : dur - fadeIn);
+    const startX = e.clientX;
+    const shade = el.querySelector(side === 'in' ? '.st-fade-shade-in' : '.st-fade-shade-out');
+    const prevLeft = handle.style.left;
+    const prevShade = shade ? shade.style.width : '';
+    let value = base;
+    let moved = false;
+    let cleaned = false;
+
+    const place = (v) => {
+      const px = Math.max(0, Math.min(dur, v)) * z;
+      const x = side === 'in' ? px : width - px;
+      handle.style.left = `${Math.max(12, Math.min(width - 12, x))}px`;
+      if (shade) shade.style.width = `${Math.min(width, px)}px`;
+    };
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      handle.classList.remove('is-dragging');
+      el.classList.remove('st-clip-fading');
+      handle.style.left = prevLeft;
+      if (shade) shade.style.width = prevShade;
+      try { handle.releasePointerCapture(e.pointerId); } catch { /* noop */ }
+      handle.removeEventListener('pointermove', onMove);
+      handle.removeEventListener('pointerup', onUp);
+      handle.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('keydown', onKey);
+    };
+    const onKey = (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); cleanup(); } };
+    const finish = (commit) => {
+      cleanup();
+      if (!commit || !moved) return;
+      if (Math.abs(value - base) > 0.0005) {
+        onCommitClip(clip.id, side === 'in' ? { fadeIn: round3(value) } : { fadeOut: round3(value) });
+      }
+    };
+    const onMove = (ev) => {
+      const dx = ev.clientX - startX;
+      if (!moved && Math.abs(dx) < 2) return;
+      if (!moved) {
+        moved = true;
+        handle.classList.add('is-dragging');
+        el.classList.add('st-clip-fading');
+      }
+      const fine = ev.altKey ? 0.001 : 0.01;
+      // Fade-in grows as its handle moves right; fade-out grows as its handle moves left.
+      let v = Math.max(0, Math.min(max, side === 'in' ? base + dx / z : base - dx / z));
+      v = Math.round(v / fine) * fine;
+      if (v < 0.015) v = 0;
+      value = Math.min(max, v);
+      place(value);
+    };
+    const onUp = () => finish(true);
+    const onCancel = () => finish(false);
+
+    try { handle.setPointerCapture(e.pointerId); } catch { /* noop */ }
+    handle.addEventListener('pointermove', onMove);
+    handle.addEventListener('pointerup', onUp);
+    handle.addEventListener('pointercancel', onCancel);
+    window.addEventListener('keydown', onKey);
+  }, [onCommitClip, onSelectClip]);
+
+  const resetFade = useCallback((clip, side) => {
+    onCommitClip(clip.id, side === 'in' ? { fadeIn: 0 } : { fadeOut: 0 });
+  }, [onCommitClip]);
+
+
   /* ------------------------- Lane selection / seek ---------------------- */
 
   const laneDown = useCallback((trackId) => {
@@ -784,6 +903,8 @@ export default function Timeline({
                 dropTarget={dropTrackId === track.id}
                 onClipDown={startClipDrag}
                 onTrimDown={startTrim}
+                onFadeDown={startFade}
+                onFadeReset={resetFade}
                 onLaneDown={laneDown}
                 onLaneSeek={laneSeek}
                 onOpenMidi={onOpenMidi}

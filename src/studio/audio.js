@@ -9,7 +9,9 @@ import { getInstrument } from './instrumentsCatalog.js';
 import { scheduleInstrumentNote } from './instruments.js';
 import { getTunedClipBuffer } from './vocalTune.js';
 import { pitchShiftChannels, timeStretchChannels, resampleChannels } from './audioTools.js';
-import { scheduleAutomationParam, automationValueAt, applyLfoToEffects, hasActiveLfo } from './automation.js';
+import {
+  scheduleAutomationParam, automationValueAt, applyLfoToEffects, hasActiveLfo, normalizeShape, stairsCount,
+} from './automation.js';
 import { bpmAtTime } from './tempo.js';
 
 let sharedCtx = null;
@@ -183,6 +185,45 @@ export function isTrackAudible(track, anySolo) {
   if (!track) return false;
   if (track.muted) return false;
   return anySolo ? Boolean(track.solo) : true;
+}
+
+/** Clamp a clip's fade-in / fade-out lengths (seconds) to its window; together they share at most the whole clip. */
+export function clipFadeLengths(clip) {
+  const dur = Math.max(0, Number(clip?.duration) || 0);
+  let fadeIn = Math.max(0, Number(clip?.fadeIn) || 0);
+  let fadeOut = Math.max(0, Number(clip?.fadeOut) || 0);
+  if (fadeIn + fadeOut > dur) {
+    if (dur <= 0) return { fadeIn: 0, fadeOut: 0 };
+    const k = dur / (fadeIn + fadeOut);
+    fadeIn *= k; fadeOut *= k;
+  }
+  return { fadeIn, fadeOut };
+}
+
+/** Linear clip fade gain (0…1) at clip-local timeline position `u`; edges reach exactly 0. */
+export function clipFadeGain(clip, u) {
+  const dur = Math.max(0, Number(clip?.duration) || 0);
+  const { fadeIn, fadeOut } = clipFadeLengths(clip);
+  const x = Math.max(0, Math.min(dur, Number(u) || 0));
+  let g = 1;
+  if (fadeIn > 1e-6 && x < fadeIn) g = Math.min(g, x / fadeIn);
+  if (fadeOut > 1e-6 && x > dur - fadeOut) g = Math.min(g, Math.max(0, (dur - x) / fadeOut));
+  return g;
+}
+
+/** Clip-local seconds between `fromU` and `toU` where the combined clip gain (clip gain × fades) changes slope. */
+export function clipGainBreakpoints(clip, fromU, toU) {
+  const dur = Math.max(0, Number(clip?.duration) || 0);
+  const { fadeIn, fadeOut } = clipFadeLengths(clip);
+  const a = Math.max(0, Math.min(dur, Number(fromU) || 0));
+  const b = Math.max(a, Math.min(dur, Number(toU) || 0));
+  const pts = [a];
+  if (fadeIn > 1e-6 && fadeIn > a + 1e-6 && fadeIn < b - 1e-6) pts.push(fadeIn);
+  const outStart = dur - fadeOut;
+  if (fadeOut > 1e-6 && outStart > a + 1e-6 && outStart < b - 1e-6) pts.push(outStart);
+  if (b > a + 1e-6) pts.push(b);
+  pts.sort((x, y) => x - y);
+  return pts;
 }
 
 /* ------------------------------------------------------------------ */
@@ -516,14 +557,6 @@ export async function renderMix(tracks, clips, opts = {}) {
       src.buffer = proc.buffer;
       const g = Number(e.clip.gain);
       const clipGain = Number.isFinite(g) && g >= 0 ? Math.min(4, g) : 1;
-      if (Math.abs(clipGain - 1) > 0.001) {
-        const gn = ctx.createGain();
-        gn.gain.value = clipGain;
-        src.connect(gn);
-        gn.connect(dest);
-      } else {
-        src.connect(dest);
-      }
       // timeStretch / followTempo are speed factors: WSOLA consumes `rate` source
       // seconds per timeline second, so the processed buffer (1/rate as long) maps
       // timeline offset t → processed offset clip.offset/rate + t. A clip of `dur`
@@ -532,6 +565,28 @@ export async function renderMix(tracks, clips, opts = {}) {
       const startProc = Math.max(0, e.offset * scale - proc.windowStart);
       const playDur = Math.max(0.005, Math.min(e.dur, proc.buffer.duration - startProc));
       if (proc.buffer.duration - startProc <= 0.004) continue;
+      const fades = clipFadeLengths(e.clip);
+      const hasFade = fades.fadeIn > 0.0005 || fades.fadeOut > 0.0005;
+      if (Math.abs(clipGain - 1) > 0.001 || hasFade) {
+        const gn = ctx.createGain();
+        try {
+          // Clip gain × linear fade-in / fade-out, baked as exact native ramps.
+          // Fade positions are relative to the clip window; audio ends at playDur
+          // (which can be shorter when the source buffer runs out or is trimmed).
+          const pts = clipGainBreakpoints(e.clip, 0, playDur);
+          gn.gain.setValueAtTime(clipGain * clipFadeGain(e.clip, pts[0]), e.start);
+          for (let pi = 1; pi < pts.length; pi++) {
+            const u = pts[pi];
+            gn.gain.linearRampToValueAtTime(clipGain * clipFadeGain(e.clip, u), e.start + (u - pts[0]));
+          }
+        } catch {
+          gn.gain.value = clipGain;
+        }
+        src.connect(gn);
+        gn.connect(dest);
+      } else {
+        src.connect(dest);
+      }
       src.start(e.start, startProc, playDur);
     } catch (err) {
       console.warn('[mix] could not schedule audio clip', err);
@@ -597,7 +652,27 @@ export async function renderMix(tracks, clips, opts = {}) {
     for (const lane of track.automation || []) {
       if (lane.target !== 'effect' || !lane.points?.length) continue;
       const bucket = scopeBucket('track', track.id);
-      for (const p of lane.points) addModTime(bucket, p.time);
+      const pts = lane.points;
+      for (const p of pts) addModTime(bucket, p.time);
+      // Effect parameters are updated at suspend points, so sample shaped and
+      // ramping segments on a fine grid to follow the same curve as live playback.
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i]; const b = pts[i + 1];
+        const span = b.time - a.time;
+        if (span < 0.02) continue;
+        const s = normalizeShape(a.shape);
+        if (s.kind === 'square') {
+          if (s.tension < 100) addModTime(bucket, a.time + (s.tension / 100) * span);
+          continue;
+        }
+        if (s.kind === 'stairs') {
+          const n = stairsCount(s.tension);
+          for (let k = 1; k < n; k++) addModTime(bucket, a.time + (k / n) * span);
+          continue;
+        }
+        const steps = Math.min(900, Math.max(2, Math.ceil(span / 0.06)));
+        for (let k = 1; k < steps; k++) addModTime(bucket, a.time + (k / steps) * span);
+      }
     }
   }
   const scheduleLfoGrid = (effects, scope, id, chainExists) => {

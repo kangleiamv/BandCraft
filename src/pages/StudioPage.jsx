@@ -274,7 +274,7 @@ function StudioToolsMenu({
     { id: 'live', icon: Radio, label: tr('liveMode'), hint: 'Play keys and pads live from your computer keyboard', onClick: onOpenLive },
     { id: 'analyzer', icon: Activity, label: `${tr('analyzer')} & Tuner`, hint: '2D/3D spectrum from mic or mix + chromatic tuner', onClick: onOpenAnalyzer },
     { id: 'songtree', icon: GitBranch, label: tr('songtree'), hint: hasPublished ? 'Branching collaboration on your published track' : 'Publish first, then collaborate in a Songtree', onClick: onOpenSongtree },
-    { id: 'export', icon: Download, label: `${tr('export')} · Stems · MIDI`, hint: 'WAV/AIFF mixdown, stems ZIP, project & MIDI exchange', onClick: onOpenExport },
+    { id: 'export', icon: Download, label: `${tr('export')} · Stems · MIDI`, hint: 'WAV/AIFF/FLAC mixdown, stems ZIP, project & MIDI exchange', onClick: onOpenExport },
     { id: 'settings', icon: Settings, label: tr('settings'), hint: 'Metronome, count-in, punch in/out, devices, export defaults', onClick: onOpenSettings },
   ];
   return (
@@ -371,7 +371,7 @@ export default function StudioPage() {
     setTimeSignature, setTempoPoint, updateTempoPoint, removeTempoPoint,
     addGroup, renameGroup, toggleGroupMute, deleteGroup,
     addBus, updateBus, deleteBus, setTrackPan, setTrackGroup, setTrackOutput, setTrackSend,
-    addAutomationLane, setAutomationPoint, removeAutomationPoint, removeAutomationLane,
+    addAutomationLane, setAutomationPoint, setAutomationPointShape, removeAutomationPoint, removeAutomationLane,
     updateSettings, updateClipAudio, normalizeClip, autoSplitClip, insertLoop,
     attachSoundfont, removeSoundfont,
     exportProject, importProjectFile, exportMidiFile, importMidiFile,
@@ -1142,6 +1142,7 @@ export default function StudioPage() {
         onOpenEffects={openScopeEffects}
         onAddAutomationLane={addAutomationLane}
         onSetAutomationPoint={setAutomationPoint}
+        onSetAutomationPointShape={setAutomationPointShape}
         onRemoveAutomationPoint={removeAutomationPoint}
         onRemoveAutomationLane={removeAutomationLane}
       />

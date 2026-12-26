@@ -10,7 +10,8 @@ import {
 } from './audio.js';
 import { detectOnsets, encodeWavPCM, normalizeGain, resampleChannels, sliceChannels } from './audioTools.js';
 import {
-  MAX_AUTOMATION_LANES, clampAutomationValue, removeAutomationPoint as removeAutoPoint, upsertAutomationPoint,
+  MAX_AUTOMATION_LANES, clampAutomationValue, removeAutomationPoint as removeAutoPoint, updateAutomationPointShape,
+  upsertAutomationPoint,
 } from './automation.js';
 import { getKit, gridStepDur, patternTotalSteps } from './beatmaker.js';
 import { PRESETS } from './effectsCatalog.js';
@@ -196,6 +197,7 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
   const lastBusPushRef = useRef({ key: '', t: 0 });
   const lastSettingsPushRef = useRef({ key: '', t: 0 });
   const lastClipAudioPushRef = useRef({ key: '', t: 0 });
+  const lastAutoShapePushRef = useRef({ key: '', t: 0 });
   const midiRecRef = useRef(null);
   const midiRecordingRef = useRef(false);
   const apMaskRef = useRef('');
@@ -903,14 +905,14 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
   }, [runEdit, toast]);
 
   /** Add or move an automation point (time in seconds, value in the lane's own units). */
-  const setAutomationPoint = useCallback((trackId, laneId, time, value) => {
+  const setAutomationPoint = useCallback((trackId, laneId, time, value, shape = undefined) => {
     runEdit((cur) => {
       const track = cur.tracks.find((t) => t.id === trackId);
       const lane = (track?.automation || []).find((l) => l.id === laneId);
       if (!track || !lane) return cur;
       const t = round3(Math.max(0, Number(time) || 0));
       const v = clampAutomationValue(lane.target, value);
-      const next = upsertAutomationPoint(lane, t, v, 0.02);
+      const next = upsertAutomationPoint(lane, t, v, 0.02, shape);
       if (JSON.stringify(next.points) === JSON.stringify(lane.points)) return cur;
       return {
         ...cur,
@@ -920,6 +922,30 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
       };
     });
   }, [runEdit]);
+
+  /** Change the outgoing segment shape of one automation point; rapid edits on the same point coalesce into one undo step. */
+  const setAutomationPointShape = useCallback((trackId, laneId, pointId, patch = {}) => {
+    const cur = docRef.current;
+    if (!cur) return;
+    const track = cur.tracks.find((t) => t.id === trackId);
+    const lane = (track?.automation || []).find((l) => l.id === laneId);
+    if (!track || !lane) return;
+    const nextLane = updateAutomationPointShape(lane, pointId, patch);
+    if (nextLane === lane) return;
+    const next = {
+      ...cur,
+      tracks: cur.tracks.map((tr) => (tr.id === trackId
+        ? { ...tr, automation: (tr.automation || []).map((l) => (l.id === laneId ? nextLane : l)) }
+        : tr)),
+    };
+    const key = `${laneId}:${pointId}`;
+    const now = Date.now();
+    const last = lastAutoShapePushRef.current;
+    if (last.key === key && now - last.t < 900) last.t = now;
+    else { pushHistory(); lastAutoShapePushRef.current = { key, t: now }; }
+    docRef.current = next;
+    setDoc(next);
+  }, [pushHistory]);
 
   const removeAutomationPoint = useCallback((trackId, laneId, pointId) => {
     runEdit((cur) => {
@@ -1366,14 +1392,28 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
         if (isMidi) next.notes = normalizeMidiNotes(clip.notes, next.duration);
       }
       if (patch.offset !== undefined && !isMidi) next.offset = round3(Math.max(0, patch.offset));
+      if (!isMidi && patch.fadeIn !== undefined) next.fadeIn = Math.max(0, Number(patch.fadeIn) || 0);
+      if (!isMidi && patch.fadeOut !== undefined) next.fadeOut = Math.max(0, Number(patch.fadeOut) || 0);
       if (patch.trackId !== undefined && patch.trackId !== clip.trackId) {
         const target = cur.tracks.find((t) => t.id === patch.trackId);
         const compatible = target && ((isMidi && target.type === 'instrument') || (!isMidi && target.type !== 'instrument'));
         if (compatible) next.trackId = patch.trackId;
       }
+      if (!isMidi) {
+        // Keep fades inside the clip window after trims, stretch edits or handle drags.
+        let fi = Math.max(0, Number(next.fadeIn) || 0);
+        let fo = Math.max(0, Number(next.fadeOut) || 0);
+        if (fi + fo > next.duration) {
+          const k = next.duration / (fi + fo);
+          fi *= k; fo *= k;
+        }
+        next.fadeIn = round3(fi);
+        next.fadeOut = round3(fo);
+      }
       const changed = isMidi
         ? next.start !== clip.start || next.duration !== clip.duration || next.trackId !== clip.trackId || notesJson(next.notes) !== notesJson(clip.notes)
-        : next.start !== clip.start || next.duration !== clip.duration || next.offset !== clip.offset || next.trackId !== clip.trackId;
+        : next.start !== clip.start || next.duration !== clip.duration || next.offset !== clip.offset || next.trackId !== clip.trackId
+          || next.fadeIn !== (Number(clip.fadeIn) || 0) || next.fadeOut !== (Number(clip.fadeOut) || 0);
       if (!changed) return cur;
       if (next.trackId !== clip.trackId) movedToTrack = next.trackId;
       return { ...cur, clips: cur.clips.map((c) => (c.id === clipId ? next : c)) };
@@ -1455,10 +1495,16 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
       }
       return;
     }
-    const first = { ...clip, duration: round3(left) };
+    const lDur = round3(left);
+    const rDur = round3(right);
+    const first = {
+      ...clip, duration: lDur,
+      fadeIn: round3(Math.min(Number(clip.fadeIn) || 0, lDur)), fadeOut: 0,
+    };
     const second = {
       ...clip, id: uid('clip'), start: round3(pos), offset: round3(clip.offset + left),
-      duration: round3(right), name: `${clip.name} (B)`.slice(0, 60),
+      duration: rDur, fadeIn: 0, fadeOut: round3(Math.min(Number(clip.fadeOut) || 0, rDur)),
+      name: `${clip.name} (B)`.slice(0, 60),
     };
     const next = runEdit((c) => ({
       ...c,
@@ -1479,8 +1525,9 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
   /**
    * Update an audio clip's non-destructive playback tools:
    * gain (0-4×), timeStretch (0.25-4× speed, pitch preserved), pitchShift (-24..+24 st),
-   * followTempo + origBpm (loop follows song tempo). Changing stretch/origBpm rescales the
-   * clip's timeline length so the same source audio still fills it. Coalesced undo.
+   * followTempo + origBpm (loop follows song tempo), fadeIn / fadeOut (seconds inside the
+   * clip window). Changing stretch/origBpm rescales the clip's timeline length so the same
+   * source audio still fills it. Coalesced undo.
    */
   const updateClipAudio = useCallback((clipId, patch = {}) => {
     const cur0 = docRef.current;
@@ -1533,9 +1580,38 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
       const d = round3(Math.min(1800, Math.max(MIN_CLIP, dur)));
       if (d !== clip0.duration) changes.duration = d;
     }
+    // Fade handles inside the clip window (fadeIn + fadeOut ≤ duration).
+    const selFi = patch.fadeIn !== undefined;
+    const selFo = patch.fadeOut !== undefined;
+    if (selFi || selFo) {
+      const curFi = Math.max(0, Number(clip0.fadeIn) || 0);
+      const curFo = Math.max(0, Number(clip0.fadeOut) || 0);
+      const durNow = changes.duration ?? (Number(clip0.duration) || MIN_CLIP);
+      let fi = selFi ? Math.min(durNow, Math.max(0, Number(patch.fadeIn) || 0)) : curFi;
+      let fo = selFo ? Math.min(durNow, Math.max(0, Number(patch.fadeOut) || 0)) : curFo;
+      if (fi + fo > durNow) {
+        if (selFi && !selFo) fo = Math.max(0, durNow - fi);
+        else if (selFo && !selFi) fi = Math.max(0, durNow - fo);
+        else { const k = durNow / (fi + fo || 1); fi *= k; fo *= k; }
+      }
+      fi = round3(fi); fo = round3(fo);
+      changes.fadeIn = fi;
+      changes.fadeOut = fo;
+    } else if (changes.duration !== undefined) {
+      // Duration changed (stretch / follow tempo): keep the fades inside the window.
+      const curFi = Math.max(0, Number(clip0.fadeIn) || 0);
+      const curFo = Math.max(0, Number(clip0.fadeOut) || 0);
+      if (curFi > 0 || curFo > 0) {
+        let fi = Math.min(curFi, changes.duration);
+        let fo = Math.min(curFo, changes.duration - fi);
+        changes.fadeIn = round3(fi);
+        changes.fadeOut = round3(fo);
+      }
+    }
+
     // Drop no-op keys.
     for (const k of Object.keys(changes)) {
-      const a = changes[k]; const b = k === 'gain' ? Number(clip0.gain ?? 1) : k === 'timeStretch' ? oldTs : k === 'pitchShift' ? (Number(clip0.pitchShift) || 0) : k === 'followTempo' ? Boolean(clip0.followTempo) : k === 'origBpm' ? (Number(clip0.origBpm) || 0) : clip0.duration;
+      const a = changes[k]; const b = k === 'gain' ? Number(clip0.gain ?? 1) : k === 'timeStretch' ? oldTs : k === 'pitchShift' ? (Number(clip0.pitchShift) || 0) : k === 'followTempo' ? Boolean(clip0.followTempo) : k === 'origBpm' ? (Number(clip0.origBpm) || 0) : k === 'fadeIn' ? (Number(clip0.fadeIn) || 0) : k === 'fadeOut' ? (Number(clip0.fadeOut) || 0) : clip0.duration;
       if (a === b) delete changes[k];
     }
     const keys = Object.keys(changes);
@@ -1644,6 +1720,11 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
         prevTl = cut.tl;
       }
       if (parts.length < 2) { toast('Auto Split could not find a clean cut point inside this clip.', 'info'); return null; }
+      // Fades stay at the outer edges of the original clip: fade-in on the first piece, fade-out on the last.
+      parts.forEach((part, idx) => {
+        part.fadeIn = round3(Math.min(idx === 0 ? (Number(clip.fadeIn) || 0) : 0, part.duration));
+        part.fadeOut = round3(Math.min(idx === parts.length - 1 ? (Number(clip.fadeOut) || 0) : 0, part.duration - part.fadeIn));
+      });
       const created = parts.slice(1);
       runEdit((c) => (c.clips.some((x) => x.id === clipId)
         ? { ...c, clips: [...c.clips.map((x) => (x.id === clipId ? parts[0] : x)), ...created] }
@@ -2125,7 +2206,8 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
   /**
    * Render the full project (audio + MIDI instruments, AutoPitch, effects, buses,
    * automation, LFOs, tempo map) and download it in the selected format:
-   * WAV (16/24/32-bit PCM or 32/64-bit float) or AIFF, 44.1 / 48 / 96 / 192 kHz.
+   * WAV (16/24/32-bit PCM or 32/64-bit float), 16-bit AIFF or 16/24-bit FLAC,
+   * at 44.1 / 48 / 96 / 192 kHz.
    */
   const handleMixdown = useCallback(async (overrides = {}) => {
     const cur = docRef.current;
@@ -2390,7 +2472,7 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
     setTimeSignature, setTempoPoint, updateTempoPoint, removeTempoPoint,
     addGroup, renameGroup, toggleGroupMute, deleteGroup,
     addBus, updateBus, deleteBus, setTrackPan, setTrackGroup, setTrackOutput, setTrackSend,
-    addAutomationLane, setAutomationPoint, removeAutomationPoint, removeAutomationLane,
+    addAutomationLane, setAutomationPoint, setAutomationPointShape, removeAutomationPoint, removeAutomationLane,
     updateSettings, updateClipAudio, normalizeClip, autoSplitClip, insertLoop,
     attachSoundfont, removeSoundfont,
     openBeat, openRecord, openPublish, reload,

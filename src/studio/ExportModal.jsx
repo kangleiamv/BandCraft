@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Download, FileAudio, FileMusic, FileUp, FolderOpen, Layers, Loader2, Music2, Save } from 'lucide-react';
 import Modal from '../components/Modal.jsx';
-import { EXPORT_DEPTHS, EXPORT_FORMATS, EXPORT_SAMPLE_RATES } from './model.js';
+import { EXPORT_DEPTHS, EXPORT_FORMATS, EXPORT_SAMPLE_RATES, FLAC_DEPTHS } from './model.js';
 import { exportLabel, resolveExportOptions } from './projectFile.js';
 import { useI18n } from './I18nContext.jsx';
 
@@ -18,8 +18,8 @@ function depthOf(settings) {
 }
 
 /**
- * Export & Import hub: mixdown (WAV/AIFF · 16/24/32-bit PCM or 32/64-bit float
- * · 44.1/48/96/192 kHz), stems ZIP, .blproj project bundles and MIDI files.
+ * Export & Import hub: mixdown (WAV/AIFF/FLAC · 16/24/32-bit PCM or 32/64-bit
+ * float · 44.1/48/96/192 kHz), stems ZIP, .blproj project bundles and MIDI files.
  */
 export default function ExportModal({
   open, onClose, doc, mixing = false, onUpdateSettings, onMixdown, onStemsExport,
@@ -37,7 +37,7 @@ export default function ExportModal({
 
   useEffect(() => {
     if (!open) return;
-    setFormat(s.exportFormat === 'aiff' ? 'aiff' : 'wav');
+    setFormat(['wav', 'aiff', 'flac'].includes(s.exportFormat) ? s.exportFormat : 'wav');
     setDepth(depthOf(s));
     setSampleRate(EXPORT_SAMPLE_RATES.includes(Number(s.sampleRate)) ? Number(s.sampleRate) : 44100);
     setNotice('');
@@ -47,9 +47,13 @@ export default function ExportModal({
 
   if (!open || !doc) return null;
   const isAiff = format === 'aiff';
+  const isFlac = format === 'flac';
+  const flacDepth = FLAC_DEPTHS.includes(depth) ? depth : '24';
   const overrides = isAiff
     ? { format: 'aiff', depth: '16', float: null, bitDepth: 16, sampleRate }
-    : { format: 'wav', depth, bitDepth: depth === '32f' || depth === '64f' ? Number(depth.slice(0, 2)) : Number(depth), float: depth === '32f' || depth === '64f' ? depth : null, sampleRate };
+    : isFlac
+      ? { format: 'flac', depth: flacDepth, float: null, bitDepth: Number(flacDepth), sampleRate }
+      : { format: 'wav', depth, bitDepth: depth === '32f' || depth === '64f' ? Number(depth.slice(0, 2)) : Number(depth), float: depth === '32f' || depth === '64f' ? depth : null, sampleRate };
   const preview = resolveExportOptions(s, overrides);
   const label = exportLabel(preview);
 
@@ -114,13 +118,18 @@ export default function ExportModal({
           <h3><Download size={15} /> Mixdown &amp; stems</h3>
           <div className="exp-row">
             <label>Format
-              <select value={format} onChange={(e) => { setFormat(e.target.value); if (e.target.value === 'aiff') setDepth('16'); }} aria-label="Export format">
-                {EXPORT_FORMATS.map((f) => <option key={f} value={f}>{f === 'aiff' ? 'AIFF' : 'WAV'}</option>)}
+              <select value={format} onChange={(e) => {
+                const next = e.target.value;
+                setFormat(next);
+                if (next === 'aiff') setDepth('16');
+                else if (next === 'flac') setDepth(FLAC_DEPTHS.includes(depth) ? depth : '24');
+              }} aria-label="Export format">
+                {EXPORT_FORMATS.map((f) => <option key={f} value={f}>{f === 'aiff' ? 'AIFF' : f === 'flac' ? 'FLAC' : 'WAV'}</option>)}
               </select>
             </label>
             <label>Bit depth
-              <select value={isAiff ? '16' : depth} onChange={(e) => setDepth(e.target.value)} disabled={isAiff} aria-label="Bit depth">
-                {EXPORT_DEPTHS.map((d) => <option key={d} value={d}>{DEPTH_LABEL(d)}</option>)}
+              <select value={isAiff ? '16' : isFlac ? flacDepth : depth} onChange={(e) => setDepth(e.target.value)} disabled={isAiff} aria-label="Bit depth">
+                {EXPORT_DEPTHS.map((d) => <option key={d} value={d} disabled={isFlac && !FLAC_DEPTHS.includes(d)}>{DEPTH_LABEL(d)}</option>)}
               </select>
             </label>
             <label>Sample rate
@@ -143,6 +152,7 @@ export default function ExportModal({
             </button>
           </div>
           {isAiff && <p className="set-note">AIFF exports are 16-bit PCM; choose WAV for 24/32-bit or 32/64-bit float.</p>}
+          {isFlac && <p className="set-note">FLAC exports are lossless 16- or 24-bit PCM compressed in-browser with the built-in encoder; choose WAV for 32/64-bit float.</p>}
         </section>
 
         <section className="exp-card">

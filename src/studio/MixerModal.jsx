@@ -3,7 +3,9 @@ import {
   Activity, ArrowLeftRight, Check, GitBranch, Layers, Plus, SlidersHorizontal, Trash2, X,
 } from 'lucide-react';
 import Modal from '../components/Modal.jsx';
-import { AUTOMATION_VALUE_RANGE, MAX_AUTOMATION_LANES } from './automation.js';
+import {
+  AUTOMATION_SHAPES, AUTOMATION_VALUE_RANGE, MAX_AUTOMATION_LANES, normalizeShape, stairsCount,
+} from './automation.js';
 import { getEffect, isParamVisible, paramDef } from './effectsModel.js';
 import { formatClockPrecise } from './model.js';
 import { useI18n } from './I18nContext.jsx';
@@ -21,6 +23,15 @@ function panLabel(v) {
   return `${n < 0 ? 'L' : 'R'}${Math.round(Math.abs(n) * 100)}`;
 }
 function stripPrefix(name) { return String(name || '').replace(/^[^:]+:\s*/, ''); }
+
+const SHAPE_LABEL = { linear: 'Linear', square: 'Square', smooth: 'Smooth', stairs: 'Stairs' };
+function shapeTitle(kind, tension) {
+  const t = Math.round(Number(tension) || 0);
+  if (kind === 'square') return `Holds, then jumps to the next value at ${t}% of the segment`;
+  if (kind === 'smooth') return t === 50 ? 'Smoothstep S-curve' : `${t < 50 ? 'Gentler' : 'Steeper'} S-curve with flat ends (${t}%)`;
+  if (kind === 'stairs') return `${stairsCount(t)} equal steps from this point to the next (${t}% tension)`;
+  return t === 50 ? 'Straight line to the next point' : t < 50 ? `Eases out — fast start, slow finish (${t}%)` : `Eases in — slow start, fast finish (${t}%)`;
+}
 
 /** Editable name that commits on blur/Enter (used for groups and buses). */
 function NameInput({ value, onCommit, disabled, ariaLabel }) {
@@ -86,7 +97,7 @@ export default function MixerModal({
   onSetGroup, onSetOutput, onSetSend,
   onAddGroup, onRenameGroup, onToggleGroupMute, onDeleteGroup,
   onAddBus, onUpdateBus, onDeleteBus, onOpenEffects,
-  onAddAutomationLane, onSetAutomationPoint, onRemoveAutomationPoint, onRemoveAutomationLane,
+  onAddAutomationLane, onSetAutomationPoint, onSetAutomationPointShape, onRemoveAutomationPoint, onRemoveAutomationLane,
 }) {
   const { tr } = useI18n();
   const [tab, setTab] = useState('mix');
@@ -96,6 +107,10 @@ export default function MixerModal({
   const [laneParam, setLaneParam] = useState('');
   const [ptTime, setPtTime] = useState('');
   const [ptValue, setPtValue] = useState('0.85');
+  // Shape used for the next added point; once a point is loaded for editing,
+  // the picker edits that point's outgoing segment shape instead.
+  const [newShape, setNewShape] = useState({ kind: 'linear', tension: 50 });
+  const [editingPointId, setEditingPointId] = useState('');
 
   useEffect(() => {
     if (!open) return;
@@ -104,6 +119,8 @@ export default function MixerModal({
     setLaneFx('');
     setLaneParam('');
     setPtTime(String(Math.round((Number(playhead) || 0) * 100) / 100));
+    setNewShape({ kind: 'linear', tension: 50 });
+    setEditingPointId('');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
@@ -154,13 +171,22 @@ export default function MixerModal({
     }
   };
 
-  const addPoint = (lane) => {
+  const addPoint = (lane, shape) => {
     if (!autoTrack) return;
     const time = Math.max(0, Number(ptTime) || 0);
     const range = AUTOMATION_VALUE_RANGE[lane.target] || AUTOMATION_VALUE_RANGE.volume;
     const raw = Number(ptValue);
     const value = Number.isFinite(raw) ? raw : range.min;
-    onSetAutomationPoint?.(autoTrack.id, lane.id, time, value);
+    onSetAutomationPoint?.(autoTrack.id, lane.id, time, value, shape);
+  };
+
+  /** Edit the loaded point's outgoing segment shape, or the default for the next point. */
+  const applyShape = (lane, editingPt, patch) => {
+    if (!autoTrack) return;
+    const base = editingPt ? normalizeShape(editingPt.shape) : newShape;
+    const next = normalizeShape({ ...base, ...patch });
+    if (editingPt) onSetAutomationPointShape?.(autoTrack.id, lane.id, editingPt.id, next);
+    else setNewShape(next);
   };
 
   const laneLabel = (lane) => {
@@ -512,6 +538,8 @@ export default function MixerModal({
               {lanes.map((lane) => {
                 const range = laneUnitRange(lane);
                 const sortedPts = (lane.points || []).slice().sort((a, b) => a.time - b.time);
+                const editingPt = editingPointId ? sortedPts.find((p) => p.id === editingPointId) || null : null;
+                const shapeDraft = editingPt ? normalizeShape(editingPt.shape) : newShape;
                 return (
                   <section key={lane.id} className="mx-lane" aria-label={`Automation lane ${laneLabel(lane)}`}>
                     <div className="mx-lane-head">
@@ -552,28 +580,67 @@ export default function MixerModal({
                       <button
                         type="button"
                         className="btn btn-sm btn-dark"
-                        onClick={() => addPoint(lane)}
+                        onClick={() => addPoint(lane, editingPt ? undefined : shapeDraft)}
                         title={`Add or move a point at this time for ${laneLabel(lane)} using the value above`}
                       >
                         <Check size={13} /> Set point
                       </button>
                     </div>
+                    <div className="mx-shape-row">
+                      <span className="mx-shape-label">
+                        {editingPt ? `Shape from ${formatClockPrecise(editingPt.time)}` : 'New point shape'}
+                      </span>
+                      <div className="mx-shape-btns" role="group" aria-label={`Segment shape for ${laneLabel(lane)}`}>
+                        {AUTOMATION_SHAPES.map((k) => (
+                          <button
+                            key={k}
+                            type="button"
+                            className={`mx-shape-btn ${shapeDraft.kind === k ? 'is-on' : ''}`}
+                            aria-pressed={shapeDraft.kind === k}
+                            onClick={() => applyShape(lane, editingPt, { kind: k })}
+                            title={shapeTitle(k, shapeDraft.tension)}
+                          >{SHAPE_LABEL[k]}</button>
+                        ))}
+                      </div>
+                      <label className="mx-shape-tension" title={shapeTitle(shapeDraft.kind, shapeDraft.tension)}>
+                        <span>Tension <em>{shapeDraft.tension}%</em></span>
+                        <input
+                          type="range" min="0" max="100" step="1" value={shapeDraft.tension}
+                          onChange={(e) => applyShape(lane, editingPt, { tension: Number(e.target.value) })}
+                          aria-label={`Shape tension for ${laneLabel(lane)}`}
+                        />
+                      </label>
+                      {editingPt ? (
+                        <button
+                          type="button"
+                          className="mx-pill mx-shape-new"
+                          onClick={() => setEditingPointId('')}
+                          title="Done editing this point's shape — the picker now sets the shape for new points"
+                        >New point</button>
+                      ) : null}
+                    </div>
+                    <p className="mx-shape-hint">{shapeTitle(shapeDraft.kind, shapeDraft.tension)}</p>
                     {sortedPts.length === 0 ? (
                       <p className="st-hint">No points yet — add at least one to shape this lane.</p>
                     ) : (
                       <ul className="mx-points">
-                        {sortedPts.map((p) => (
-                          <li key={p.id} className="mx-point">
+                        {sortedPts.map((p) => {
+                          const ps = normalizeShape(p.shape);
+                          return (
+                          <li key={p.id} className={`mx-point ${editingPt?.id === p.id ? 'is-editing' : ''}`}>
                             <button
                               type="button"
                               className="mx-point-time"
-                              onClick={() => { setPtTime(String(p.time)); setPtValue(String(p.value)); }}
-                              title="Load this point into the editor"
+                              onClick={() => { setPtTime(String(p.time)); setPtValue(String(p.value)); setEditingPointId(p.id); }}
+                              title="Load this point into the editor (value and outgoing segment shape)"
                             >{formatClockPrecise(p.time)}</button>
                             <span className="mx-point-bar" aria-hidden="true">
                               <i style={{ left: `${((p.value - range.min) / (range.max - range.min)) * 100}%` }} />
                             </span>
                             <span className="mx-point-val-txt">{fmtVal(lane, p.value)}</span>
+                            <span className="mx-pt-shape" title={shapeTitle(ps.kind, ps.tension)}>
+                              {SHAPE_LABEL[ps.kind]}{ps.tension !== 50 ? ` ${ps.tension}%` : ''}
+                            </span>
                             <button
                               type="button"
                               className="mx-icon-btn"
@@ -582,7 +649,8 @@ export default function MixerModal({
                               title="Remove point"
                             ><X size={13} /></button>
                           </li>
-                        ))}
+                          );
+                        })}
                       </ul>
                     )}
                   </section>
@@ -590,7 +658,7 @@ export default function MixerModal({
               })}
             </div>
           )}
-          <p className="st-hint mx-hint">Up to {MAX_AUTOMATION_LANES} lanes per track. Volume 0–1.5, pan −1 (left) to +1 (right), effect parameters 0–1 normalised to each control’s real range.</p>
+          <p className="st-hint mx-hint">Up to {MAX_AUTOMATION_LANES} lanes per track. Volume 0–1.5, pan −1 (left) to +1 (right), effect parameters 0–1 normalised to each control’s real range. Each point’s shape styles the segment that starts at it: Linear (power curve), Square (hold then jump), Smooth (smoothstep) or Stairs (2–16 steps), all driven by Tension 0–100.</p>
         </div>
       )}
     </Modal>

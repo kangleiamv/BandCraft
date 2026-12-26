@@ -1,16 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import {
-  AlertCircle, Gauge, Loader2, Music2, RefreshCw, SlidersHorizontal, Sparkles, Timer, TrendingUp, Wand2,
+  AlertCircle, Gauge, Loader2, Music2, RefreshCw, SlidersHorizontal, Sparkles, Timer, TrendingUp, Wand2, Waves,
 } from 'lucide-react';
 import Modal from '../components/Modal.jsx';
+import { clipFadeLengths } from './audio.js';
 import { formatClockPrecise } from './model.js';
 import { useI18n } from './I18nContext.jsx';
 
 const DEFAULT_CLIP = {
-  gain: 1, timeStretch: 1, pitchShift: 0, followTempo: false, origBpm: 0,
+  gain: 1, timeStretch: 1, pitchShift: 0, followTempo: false, origBpm: 0, fadeIn: 0, fadeOut: 0,
 };
 
-/** Non-destructive per-clip audio tools: gain, time stretch, pitch shift, follow tempo, normalize, auto split. */
+/** Non-destructive per-clip audio tools: gain, fades, time stretch, pitch shift, follow tempo, normalize, auto split. */
 export default function ClipToolsModal({
   open, onClose, doc, clip, track, onUpdateClipAudio, onNormalizeClip, onAutoSplitClip,
 }) {
@@ -50,6 +51,10 @@ export default function ClipToolsModal({
   const stretch = Math.min(4, Math.max(0.25, Number(clip.timeStretch ?? DEFAULT_CLIP.timeStretch) || 1));
   const pitch = Math.min(24, Math.max(-24, Number(clip.pitchShift ?? DEFAULT_CLIP.pitchShift) || 0));
   const follow = Boolean(clip.followTempo);
+  const clipDur = Math.max(0.2, Number(clip.duration) || 0);
+  const { fadeIn, fadeOut } = clipFadeLengths(clip);
+  const maxFadeIn = Math.max(0, clipDur - fadeOut);
+  const maxFadeOut = Math.max(0, clipDur - fadeIn);
   const docBpm = Math.round(Number(doc.bpm) || 92);
   const origBpm = Math.round(Math.min(240, Math.max(40, Number(clip.origBpm) || docBpm)));
   const patch = (p) => {
@@ -101,7 +106,7 @@ export default function ClipToolsModal({
         <div className="ct-empty">
           <Music2 size={22} />
           <h3>MIDI clips don’t use audio Clip Tools</h3>
-          <p>Gain, time stretch, pitch shift, normalize and auto split work on recorded or imported audio. Edit notes, velocity and length for this clip in the MIDI Editor.</p>
+          <p>Gain, fades, time stretch, pitch shift, normalize and auto split work on recorded or imported audio. Edit notes, velocity and length for this clip in the MIDI Editor.</p>
         </div>
       ) : (
         <div className="ct-grid">
@@ -130,6 +135,37 @@ export default function ClipToolsModal({
               </button>
               <span className="st-hint">Targets −1 dBFS peak. Uses clip gain up to 4×, or re-encodes very quiet audio.</span>
             </div>
+          </section>
+
+          <section className="ct-card">
+            <h3><Waves size={15} /> Fades</h3>
+            <div className="ct-control">
+              <div className="ct-head"><span>Fade in</span><em>{fadeIn.toFixed(2)} s</em></div>
+              <div className="ct-row">
+                <input
+                  type="range" min="0" max={maxFadeIn} step="0.01" value={Math.min(fadeIn, maxFadeIn)}
+                  onChange={(e) => patch({ fadeIn: Number(e.target.value) })}
+                  disabled={maxFadeIn <= 0.0005}
+                  aria-label="Fade in seconds"
+                />
+                <button type="button" className="ct-mini" onClick={() => patch({ fadeIn: 0 })} disabled={fadeIn < 0.005}>Reset</button>
+              </div>
+              <p className="ct-hint">Rises from silence at the clip start to full level over this many timeline seconds.</p>
+            </div>
+            <div className="ct-control">
+              <div className="ct-head"><span>Fade out</span><em>{fadeOut.toFixed(2)} s</em></div>
+              <div className="ct-row">
+                <input
+                  type="range" min="0" max={maxFadeOut} step="0.01" value={Math.min(fadeOut, maxFadeOut)}
+                  onChange={(e) => patch({ fadeOut: Number(e.target.value) })}
+                  disabled={maxFadeOut <= 0.0005}
+                  aria-label="Fade out seconds"
+                />
+                <button type="button" className="ct-mini" onClick={() => patch({ fadeOut: 0 })} disabled={fadeOut < 0.005}>Reset</button>
+              </div>
+              <p className="ct-hint">Falls to silence at the clip end. Fade in + fade out can cover at most the whole clip ({formatClockPrecise(clipDur)}).</p>
+            </div>
+            <p className="ct-hint">Applied live as well as in mixdowns and stems. Tip: select the clip and drag the round handles on its top edge on the timeline.</p>
           </section>
 
           <section className="ct-card">
@@ -218,8 +254,8 @@ export default function ClipToolsModal({
             </div>
             <button
               type="button" className="ct-reset-all"
-              onClick={() => { setNotice(''); patch({ gain: 1, timeStretch: 1, pitchShift: 0, followTempo: false }); }}
-              disabled={Boolean(busy) || (Math.abs(gain - 1) < 0.005 && Math.abs(stretch - 1) < 0.005 && Math.abs(pitch) < 0.05 && !follow)}
+              onClick={() => { setNotice(''); patch({ gain: 1, timeStretch: 1, pitchShift: 0, followTempo: false, fadeIn: 0, fadeOut: 0 }); }}
+              disabled={Boolean(busy) || (Math.abs(gain - 1) < 0.005 && Math.abs(stretch - 1) < 0.005 && Math.abs(pitch) < 0.05 && !follow && fadeIn < 0.005 && fadeOut < 0.005)}
             >
               <RefreshCw size={13} /> Reset clip audio tools
             </button>

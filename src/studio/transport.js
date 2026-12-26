@@ -8,7 +8,8 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  clamp, clipStretchRate, getAudioContext, loadAudioBuffer, peekBuffer, resumeAudio, getProcessedClipBuffer, effectsAtTime,
+  clamp, clipFadeGain, clipGainBreakpoints, clipStretchRate, getAudioContext, loadAudioBuffer, peekBuffer, resumeAudio,
+  getProcessedClipBuffer, effectsAtTime,
 } from './audio.js';
 import { createEffectChain } from './effects.js';
 import { createAutoPitchChain } from './autopitch.js';
@@ -461,9 +462,19 @@ export function useTransport({ docRef, onError }) {
         src.buffer = proc.buffer;
         const g = Number(clip.gain);
         const clipGain = Number.isFinite(g) && g >= 0 ? Math.min(4, g) : 1;
-        if (Math.abs(clipGain - 1) > 0.001) {
+        const hasFade = (Number(clip.fadeIn) || 0) > 0.0005 || (Number(clip.fadeOut) || 0) > 0.0005;
+        if (Math.abs(clipGain - 1) > 0.001 || hasFade) {
           const gn = ctx.createGain();
-          gn.gain.value = clipGain;
+          try {
+            // Clip gain × fade-in/out, anchored at the play entry point so a
+            // playback that starts mid-clip begins at the right fade level.
+            const pts = clipGainBreakpoints(clip, skipTimeline, skipTimeline + remain);
+            gn.gain.setValueAtTime(clipGain * clipFadeGain(clip, pts[0]), when);
+            for (let pi = 1; pi < pts.length; pi++) {
+              const u = pts[pi];
+              gn.gain.linearRampToValueAtTime(clipGain * clipFadeGain(clip, u), when + (u - pts[0]));
+            }
+          } catch { gn.gain.value = clipGain; }
           src.connect(gn); gn.connect(dest);
         } else {
           src.connect(dest);

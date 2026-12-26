@@ -441,6 +441,30 @@
 .st-trim:hover { background: rgba(8, 10, 14, 0.22); }
 .st-trim:hover i { background: #fff; }
 
+/* Clip fade shading + drag handles (selected audio clips) */
+.st-fade-shade {
+  position: absolute; top: 0; bottom: 0; z-index: 1; pointer-events: none;
+  background: rgba(8, 11, 16, 0.55);
+}
+.st-fade-shade-in { left: 0; }
+.st-fade-shade-out { right: 0; }
+.st-fade-handle {
+  position: absolute; top: 1px; z-index: 6; width: 24px; height: 22px; margin-left: -12px; padding: 0;
+  border: 0; background: transparent; display: flex; align-items: center; justify-content: center;
+  cursor: ew-resize; touch-action: none; color: #16191d;
+}
+.st-fade-handle i {
+  width: 13px; height: 13px; border-radius: 50%;
+  background: rgba(255, 255, 255, 0.95); border: 1.5px solid rgba(8, 11, 16, 0.72);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  display: flex; align-items: center; justify-content: center;
+  transition: transform 0.1s ease, background 0.1s ease;
+}
+.st-fade-handle:hover i, .st-fade-handle.is-dragging i { transform: scale(1.18); background: #fff; }
+.st-fade-handle svg { width: 8px; height: 8px; }
+.st-fade-handle:focus-visible { outline: 2px solid #f12c18; outline-offset: 1px; border-radius: 8px; }
+.st-clip-fading { box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.92), 0 10px 24px rgba(0, 0, 0, 0.45); z-index: 7; }
+
 /* Playhead */
 .st-playhead {
   position: absolute; top: 0; bottom: 0; left: 0; width: 0; z-index: 20;

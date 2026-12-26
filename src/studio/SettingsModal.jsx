@@ -3,7 +3,7 @@ import { Headphones, Info, Languages, Mic2, RefreshCw, SlidersHorizontal } from 
 import Modal from '../components/Modal.jsx';
 import { getAudioContext } from './audio.js';
 import { LANGUAGES, languageLabel } from './i18n.js';
-import { EXPORT_DEPTHS, EXPORT_FORMATS, EXPORT_SAMPLE_RATES } from './model.js';
+import { EXPORT_DEPTHS, EXPORT_FORMATS, EXPORT_SAMPLE_RATES, FLAC_DEPTHS } from './model.js';
 import { useI18n } from './I18nContext.jsx';
 
 const RATE_LABEL = (r) => `${(r / 1000).toFixed(r % 1000 ? 1 : 0)} kHz`;
@@ -154,8 +154,12 @@ export default function SettingsModal({ open, onClose, doc, onUpdateSettings }) 
         <section className="set-card">
           <h3><Languages size={15} /> Export defaults &amp; language</h3>
           <label className="set-field">Format
-            <select value={s.exportFormat || 'wav'} onChange={(e) => patch({ exportFormat: e.target.value })}>
-              {EXPORT_FORMATS.map((f) => <option key={f} value={f}>{f === 'aiff' ? 'AIFF (16-bit)' : 'WAV'}</option>)}
+            <select value={s.exportFormat || 'wav'} onChange={(e) => {
+              const v = e.target.value;
+              if (v === 'flac' && !FLAC_DEPTHS.includes(String(s.float ? '' : s.bitDepth))) patch({ exportFormat: v, bitDepth: 24, float: null });
+              else patch({ exportFormat: v });
+            }}>
+              {EXPORT_FORMATS.map((f) => <option key={f} value={f}>{f === 'aiff' ? 'AIFF (16-bit)' : f === 'flac' ? 'FLAC (lossless)' : 'WAV'}</option>)}
             </select>
           </label>
           <label className="set-field">Bit depth
@@ -165,7 +169,7 @@ export default function SettingsModal({ open, onClose, doc, onUpdateSettings }) 
               else if (v === '32f') patch({ float: '32f', bitDepth: 32 });
               else patch({ float: null, bitDepth: Number(v) });
             }} disabled={s.exportFormat === 'aiff'}>
-              {EXPORT_DEPTHS.map((d) => <option key={d} value={d}>{DEPTH_LABEL(d)}</option>)}
+              {EXPORT_DEPTHS.map((d) => <option key={d} value={d} disabled={s.exportFormat === 'flac' && !FLAC_DEPTHS.includes(d)}>{DEPTH_LABEL(d)}</option>)}
             </select>
           </label>
           <label className="set-field">Sample rate

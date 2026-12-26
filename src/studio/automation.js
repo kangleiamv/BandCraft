@@ -4,8 +4,13 @@
  * doc.tracks[].automation = [{
  *   id, target: 'volume' | 'pan' | 'effect',
  *   effectId?, param?,                         // for target === 'effect'
- *   points: [{ id, time (s), value }]          // sorted by time
+ *   points: [{ id, time (s), value, shape? }]  // sorted by time
  * }]
+ * `shape` = { kind: 'linear' | 'square' | 'smooth' | 'stairs', tension: 0..100 }
+ * styles the segment that STARTS at that point (Honeydew's automation curves):
+ * linear is a power curve (straight at tension 50), square holds then jumps at
+ * tension/100, smooth is a normalised smoothstep whose steepness follows
+ * tension, stairs walks 2…16 equal steps. Missing shape = linear at 50.
  * Values: volume 0..1.5, pan -1..1, effect params normalised 0..1
  * (mapped to the real parameter range with mapEffectNorm).
  */
@@ -28,6 +33,55 @@ export const AUTOMATION_VALUE_RANGE = {
   pan: { min: -1, max: 1 },
   effect: { min: 0, max: 1 },
 };
+export const AUTOMATION_SHAPES = ['linear', 'square', 'smooth', 'stairs'];
+export const DEFAULT_SHAPE = Object.freeze({ kind: 'linear', tension: 50 });
+/** Samples used per curved segment when scheduling native AudioParam ramps. */
+const CURVE_STEPS = 48;
+
+/** Coerce a stored shape to `{ kind, tension }` with defaults linear / 50. */
+export function normalizeShape(raw) {
+  const r = raw && typeof raw === 'object' ? raw : {};
+  return {
+    kind: AUTOMATION_SHAPES.includes(r.kind) ? r.kind : 'linear',
+    tension: Math.round(clampNum(r.tension, 0, 100, 50)),
+  };
+}
+
+/** Stairs step count: max(2, round(16^t)), so 2 at 0 %, 4 at 50 %, 16 at 100 %. */
+export function stairsCount(tension) {
+  return Math.max(2, Math.round(Math.pow(16, clampNum(tension, 0, 100, 50) / 100)));
+}
+
+/**
+ * Value at fraction x (0…1) of a segment running from value a to value b with
+ * `shape` — the port of Honeydew's `shape_value`. With t = tension/100 and
+ * k = 8^(2t−1): linear g = x^k, square g = 0 until x reaches t then 1, smooth
+ * g = normalised smoothstep(½ + k(x − ½)), stairs g = floor(x·n)/n for
+ * n = stairsCount(tension). Exactly a at x ≤ 0 and b at x ≥ 1.
+ */
+export function shapeValue(shape, a, b, x) {
+  if (!(x > 0)) return a;
+  if (x >= 1) return b;
+  const s = normalizeShape(shape);
+  if (s.kind === 'linear' && s.tension === 50) return a + (b - a) * x;
+  const t = s.tension / 100;
+  const k = Math.pow(8, 2 * t - 1);
+  let g;
+  if (s.kind === 'square') {
+    g = x >= t ? 1 : 0;
+  } else if (s.kind === 'smooth') {
+    const m = (v) => Math.min(1, Math.max(0, 0.5 + k * (v - 0.5)));
+    const smooth = (v) => { const q = m(v); return q * q * (3 - 2 * q); };
+    const s0 = smooth(0);
+    g = (smooth(x) - s0) / (smooth(1) - s0);
+  } else if (s.kind === 'stairs') {
+    const n = stairsCount(s.tension);
+    g = Math.floor(x * n) / n;
+  } else {
+    g = Math.pow(x, k);
+  }
+  return a + (b - a) * g;
+}
 
 export function clampAutomationValue(target, value) {
   const r = AUTOMATION_VALUE_RANGE[target] || AUTOMATION_VALUE_RANGE.volume;
@@ -56,7 +110,7 @@ export function normalizeAutomation(raw) {
       let id = typeof p.id === 'string' && p.id ? p.id : uid('pt');
       if (pseen.has(id)) id = uid('pt');
       pseen.add(id);
-      points.push({ id, time, value: clampAutomationValue(target, p.value) });
+      points.push({ id, time, value: clampAutomationValue(target, p.value), shape: normalizeShape(p.shape) });
     }
     points.sort((a, b) => a.time - b.time);
     // Drop exact duplicate timestamps (keep the later point).
@@ -75,7 +129,7 @@ export function normalizeAutomation(raw) {
   return out;
 }
 
-/** Linear-interpolated automation value at time t, or `fallback` when the lane has no points. */
+/** Shaped automation value at time t, or `fallback` when the lane has no points. */
 export function automationValueAt(lane, t, fallback = 0) {
   const pts = lane?.points;
   if (!Array.isArray(pts) || pts.length === 0) return fallback;
@@ -93,19 +147,37 @@ export function automationValueAt(lane, t, fallback = 0) {
   const span = b.time - a.time;
   if (span <= 1e-9) return b.value;
   const x = (time - a.time) / span;
-  return a.value + (b.value - a.value) * x;
+  return shapeValue(a.shape, a.value, b.value, x);
 }
 
 /** Add or replace a point at `time` (within `epsilon` seconds). Returns the new lane. */
-export function upsertAutomationPoint(lane, time, value, epsilon = 0.02) {
+export function upsertAutomationPoint(lane, time, value, epsilon = 0.02, shape = undefined) {
   const pts = Array.isArray(lane.points) ? lane.points.slice() : [];
   const t = Math.round(Math.max(0, Number(time) || 0) * 1000) / 1000;
   const v = clampAutomationValue(lane.target, value);
   const i = pts.findIndex((p) => Math.abs(p.time - t) <= epsilon);
-  if (i >= 0) pts[i] = { ...pts[i], time: t, value: v };
-  else pts.push({ id: uid('pt'), time: t, value: v });
+  if (i >= 0) {
+    // Moving/replacing a point keeps its outgoing shape unless a new one is supplied.
+    pts[i] = { ...pts[i], time: t, value: v, ...(shape !== undefined ? { shape: normalizeShape(shape) } : {}) };
+  } else {
+    pts.push({ id: uid('pt'), time: t, value: v, shape: normalizeShape(shape) });
+  }
   pts.sort((a, b) => a.time - b.time);
   return { ...lane, points: pts.slice(-MAX_AUTOMATION_POINTS) };
+}
+
+/** Change the segment shape that starts at `pointId`. Returns the same lane when nothing changes. */
+export function updateAutomationPointShape(lane, pointId, patch = {}) {
+  const pts = Array.isArray(lane.points) ? lane.points : [];
+  const cur = pts.find((p) => p.id === pointId);
+  if (!cur) return lane;
+  const prevShape = normalizeShape(cur.shape);
+  const nextShape = normalizeShape({ ...prevShape, ...(patch || {}) });
+  if (nextShape.kind === prevShape.kind && nextShape.tension === prevShape.tension) return lane;
+  return {
+    ...lane,
+    points: pts.map((p) => (p.id === pointId ? { ...p, shape: nextShape } : p)),
+  };
 }
 
 export function removeAutomationPoint(lane, pointId) {
@@ -124,8 +196,14 @@ export function findAutomationLane(track, { target, effectId = null, param = nul
  * Schedule an automation lane on an AudioParam for [from, to] seconds of
  * project time, so offline renders and live playback follow the same curve.
  * `whenCtx(t)` converts project seconds to AudioContext time.
+ *
+ * Straight linear segments become one native linear ramp each. Shaped
+ * segments are baked into Web Audio's linear ramp + setValueAtTime vocabulary:
+ * curved segments (linear with tension ≠ 50, smooth) are sampled every
+ * 1/CURVE_STEPS of the segment; square and stairs jumps are placed exactly at
+ * their riser times so stepped segments stay truly stepped.
  */
-export function scheduleAutomationParam(param, lane, fallback, { from = 0, to = 10, whenCtx = (t) => t, startOffset = 0 } = {}) {
+export function scheduleAutomationParam(param, lane, fallback, { from = 0, to = 10, whenCtx = (t) => t } = {}) {
   if (!param || !lane || !Array.isArray(lane.points) || lane.points.length === 0) return false;
   const pts = lane.points;
   const f = Math.max(0, Number(from) || 0);
@@ -135,16 +213,56 @@ export function scheduleAutomationParam(param, lane, fallback, { from = 0, to = 
     param.cancelScheduledValues(0);
     const base = whenCtx(f);
     param.setValueAtTime(val(f), base);
-    // Breakpoints: every lane point inside (f, e) plus the final boundary.
-    const times = pts.map((p) => p.time).filter((t) => t > f + 1e-4 && t < e - 1e-4);
-    times.push(e);
-    for (const t of times) {
-      const tc = whenCtx(t) + (t === e ? 0 : 0);
-      const v = val(t);
-      if (tc <= base + 1e-6) { param.setValueAtTime(v, base + 1e-5); continue; }
-      param.linearRampToValueAtTime(v, Math.max(base + 0.001, tc + startOffset * 0));
+    const events = []; // { t, v, jump } in ascending time
+    const push = (t, v, jump) => {
+      if (!(t > f + 1e-5) || t > e + 1e-6) return;
+      events.push({ t: Math.min(t, e), v, jump });
+    };
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i]; const b = pts[i + 1];
+      const span = b.time - a.time;
+      if (span <= 1e-6 || b.time <= f + 1e-5) continue;
+      if (a.time >= e - 1e-5) break;
+      const s = normalizeShape(a.shape);
+      const segFrom = Math.max(f, a.time);
+      const x0 = (segFrom - a.time) / span;
+      const x1 = Math.min(1, (e - a.time) / span);
+      // Curves ramp from the previous event, so anchor them at the segment start
+      // when the window opens before it (e.g. after a square/stairs hold).
+      if (a.time > f + 1e-5 && (s.kind === 'linear' || s.kind === 'smooth')
+        && (events.length === 0 || events[events.length - 1].t < a.time - 1e-5)) {
+        push(a.time, a.value, true);
+      }
+      if (s.kind === 'linear' && s.tension === 50) {
+        if (x1 >= 1) push(b.time, b.value, false);
+        else push(e, shapeValue(s, a.value, b.value, x1), false);
+      } else if (s.kind === 'square') {
+        const t = s.tension / 100;
+        const jt = t < 1 ? a.time + t * span : b.time;
+        push(jt, b.value, true);
+      } else if (s.kind === 'stairs') {
+        const n = stairsCount(s.tension);
+        for (let k = 1; k < n; k++) {
+          push(a.time + (k / n) * span, a.value + (b.value - a.value) * (k / n), true);
+        }
+        push(b.time, b.value, true);
+      } else {
+        // Curved: sample the segment (partially, when the window starts or ends inside it).
+        const steps = Math.max(2, Math.ceil(CURVE_STEPS * (x1 - x0)));
+        for (let k = 1; k <= steps; k++) {
+          const x = x0 + ((x1 - x0) * k) / steps;
+          push(a.time + x * span, shapeValue(s, a.value, b.value, x), false);
+        }
+      }
     }
-    void startOffset;
+    let lastTc = base;
+    for (const ev of events) {
+      let tc = whenCtx(ev.t);
+      if (tc <= lastTc + 1e-5) tc = lastTc + 0.0002;
+      if (ev.jump) param.setValueAtTime(ev.v, tc);
+      else param.linearRampToValueAtTime(ev.v, Math.max(base + 0.001, tc));
+      lastTc = tc;
+    }
     return true;
   } catch {
     return false;

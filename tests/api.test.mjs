@@ -28,7 +28,7 @@ import {
   nearestScaleMidi, normalizeAutoPitch, scalePitchClasses,
 } from '../src/studio/autopitchCatalog.js';
 import {
-  MAX_NOTES_PER_CLIP, MAX_NOTE_DURATION, midiClipEndNotes, normalizeDoc, normalizeMidiNotes,
+  FLAC_DEPTHS, MAX_NOTES_PER_CLIP, MAX_NOTE_DURATION, midiClipEndNotes, normalizeDoc, normalizeMidiNotes,
   serializeSave, serializeTrack,
 } from '../src/studio/model.js';
 import {
@@ -53,9 +53,11 @@ import {
   snapTimeTempo, tempoSegments, timeAtQuarter,
 } from '../src/studio/tempo.js';
 import {
-  applyLfoToEffects, automationValueAt, clampAutomationValue, findAutomationLane, hasActiveLfo, lfoPhase, lfoWave,
-  normalizeAutomation, removeAutomationPoint, upsertAutomationPoint,
+  AUTOMATION_SHAPES, applyLfoToEffects, automationValueAt, clampAutomationValue, findAutomationLane, hasActiveLfo,
+  lfoPhase, lfoWave, normalizeAutomation, normalizeShape, removeAutomationPoint, scheduleAutomationParam as shapeScheduleProbe,
+  shapeValue, stairsCount, updateAutomationPointShape, upsertAutomationPoint,
 } from '../src/studio/automation.js';
+import { clipFadeGain, clipFadeLengths, clipGainBreakpoints } from '../src/studio/audio.js';
 import {
   decodeWavPCM, detectOnsets, encodeAiff, encodeWavPCM, normalizeGain, panGains, parseWavHeader, peakOf,
   pitchShiftChannels, resampleChannels, timeStretchChannels, toMono,
@@ -1228,6 +1230,27 @@ try {
     const normAuto = normalizeAutomation([{ target: 'volume', points: [{ time: 1, value: 0.5 }, { time: 1, value: 0.6 }, { time: -2, value: 9 }] }, { target: 'bogus' }, null]);
     eq(normAuto.length, 1, 'invalid automation lanes dropped');
     ok('normalized automation dedupes duplicate timestamps and clamps values', normAuto[0].points.length === 2 && normAuto[0].points[0].time === 0 && normAuto[0].points[0].value === 1.5 && normAuto[0].points[1].value === 0.6);
+    /* Honeydew automation curve shapes + tension (shape styles the segment starting at its point) */
+    eq(AUTOMATION_SHAPES, ['linear', 'square', 'smooth', 'stairs'], 'automation shape kinds');
+    eq(normalizeShape(undefined), { kind: 'linear', tension: 50 }, 'missing automation shape defaults to linear at 50% tension');
+    eq([shapeValue({ kind: 'linear', tension: 50 }, 0, 1, 0.25), shapeValue({ kind: 'square', tension: 50 }, 0, 1, 0.49), shapeValue({ kind: 'square', tension: 50 }, 0, 1, 0.5)], [0.25, 0, 1], 'linear is straight at tension 50; square jumps at tension/100');
+    eq([stairsCount(0), stairsCount(50), stairsCount(100)], [2, 4, 16], 'stairs step count grows from 2 to 16 with tension');
+    ok('shapeValue is monotonic with exact endpoints and curves follow tension', Math.abs(shapeValue({ kind: 'linear', tension: 100 }, 0, 1, 0.5) - Math.pow(0.5, 8)) < 1e-9 && Math.abs(shapeValue({ kind: 'smooth', tension: 50 }, 0, 1, 0.5) - 0.5) < 1e-9 && shapeValue({ kind: 'stairs', tension: 50 }, 0, 1, 0.3) === 0.25 && shapeValue({ kind: 'smooth', tension: 77 }, 0, 4, 0) === 0 && shapeValue({ kind: 'smooth', tension: 77 }, 0, 4, 1) === 4 && [0.1, 0.3, 0.6, 0.9].every((x, i, arr) => i === 0 || shapeValue({ kind: 'smooth', tension: 77 }, 0, 4, x) >= shapeValue({ kind: 'smooth', tension: 77 }, 0, 4, arr[i - 1])));
+    const shapedLane = upsertAutomationPoint({ id: 'l1', target: 'volume', points: [] }, 0, 0.2, 0.02, { kind: 'square', tension: 75 });
+    eq(shapedLane.points[0].shape, { kind: 'square', tension: 75 }, 'new automation points keep the supplied shape');
+    const lane3 = upsertAutomationPoint(shapedLane, 4, 1);
+    eq([automationValueAt(lane3, 2.9), automationValueAt(lane3, 3.1)], [0.2, 1], 'square automation holds then jumps at tension % of the segment');
+    const editedShape = updateAutomationPointShape(lane3, lane3.points[0].id, { kind: 'smooth', tension: 80 });
+    eq(editedShape.points[0].shape, { kind: 'smooth', tension: 80 }, 'updateAutomationPointShape edits the outgoing segment shape');
+    ok('updateAutomationPointShape is a no-op for unchanged shape or unknown point', updateAutomationPointShape(editedShape, editedShape.points[0].id, { kind: 'smooth', tension: 80 }) === editedShape && updateAutomationPointShape(editedShape, 'nope', { kind: 'square' }) === editedShape);
+    eq(upsertAutomationPoint(editedShape, 0.5, 0.4).points[0].shape, { kind: 'smooth', tension: 80 }, 'moving an automation point keeps its shape');
+    const normShaped = normalizeAutomation([{ target: 'volume', points: [{ time: 0, value: 0, shape: { kind: 'stairs', tension: 150 } }, { time: 2, value: 1, shape: { kind: 'bogus' } }] }]);
+    ok('normalizeAutomation stores a normalized shape on every point', normShaped[0].points[0].shape.kind === 'stairs' && normShaped[0].points[0].shape.tension === 100 && normShaped[0].points[1].shape.kind === 'linear' && normShaped[0].points[1].shape.tension === 50);
+    const normalShapeSched = [];
+    const fakeParam = { cancelScheduledValues: () => {}, setValueAtTime: (v, t) => normalShapeSched.push(['set', v, t]), linearRampToValueAtTime: (v, t) => normalShapeSched.push(['ramp', v, t]) };
+    shapeScheduleProbe(fakeParam, { target: 'volume', points: [{ id: 'a', time: 0, value: 0, shape: { kind: 'square', tension: 50 } }, { id: 'b', time: 4, value: 1 }] }, 0, 0, 4);
+    ok('scheduleAutomationParam places square jumps as discrete setValueAtTime steps', normalShapeSched.some((e) => e[0] === 'set' && e[1] === 1 && Math.abs(e[2] - 2) < 1e-6) && normalShapeSched.filter((e) => e[0] === 'ramp').length === 0);
+    eq(normalizeDoc({ bpm: 100, tracks: [{ id: 'ta', type: 'audio', name: 'A', clips: [] }], clips: [{ id: 'cs', trackId: 'ta', kind: 'file', name: 'Shaped', start: 0, duration: 2, offset: 0, audioUrl: '/uploads/audio/s.wav', automation: [] }] }).clips[0].fadeIn, 0, 'audio clips default to no fades');
     eq(findAutomationLane({ automation: normAuto }, { target: 'volume' })?.id, normAuto[0].id, 'findAutomationLane locates lane');
     eq([lfoWave('square', 0.2), lfoWave('square', 0.7), lfoWave('saw', 0.75), lfoWave('triangle', 0.5), Math.round(lfoWave('sine', 0.25) * 1000) / 1000], [1, -1, 0.5, 0, 1], 'LFO wave shapes');
     ok('tempo-synced LFO phase follows the beat grid', Math.abs(lfoPhase({ sync: true, beats: 1 }, 1, { bpm: 120, tempoMap: [] }) - 2) < 0.001 && lfoPhase({ sync: false, rate: 2 }, 1) === 2);
@@ -1264,6 +1287,19 @@ try {
     const quiet = [new Float32Array(tone2s.length).map((_, i) => tone2s[i] * 0.1)];
     const normed = normalizeGain(quiet, -1);
     ok('normalizeGain lifts a quiet clip toward the target peak', normed.gain > 5 && Math.abs(peakOf(quiet) * normed.gain - Math.pow(10, -1 / 20)) < 0.02);
+    /* Clip fades: clip-window ramps (Honeydew fade handles as gain automation) */
+    const fadeClip = { duration: 4, fadeIn: 1, fadeOut: 2 };
+    eq(clipFadeLengths({ duration: 2, fadeIn: 3, fadeOut: 3 }), { fadeIn: 1, fadeOut: 1 }, 'fades sharing more than the clip are scaled to fit');
+    eq([clipFadeGain(fadeClip, 0), clipFadeGain(fadeClip, 0.5), clipFadeGain(fadeClip, 1.5), clipFadeGain(fadeClip, 3), clipFadeGain(fadeClip, 4)].map((v) => Math.round(v * 1000) / 1000), [0, 0.5, 1, 0.5, 0], 'clip fades rise from silence and fall to silence');
+    eq(clipGainBreakpoints(fadeClip, 0, 4), [0, 1, 2, 4], 'clip gain breakpoints expose fade corners');
+    eq(clipGainBreakpoints(fadeClip, 0.5, 3), [0.5, 1, 2, 3], 'clip gain breakpoints clip to the played window');
+    eq(clipGainBreakpoints({ duration: 4, fadeIn: 0, fadeOut: 0 }, 0, 4), [0, 4], 'no fades means a single constant gain segment');
+    const fadeDoc = normalizeDoc({ bpm: 100, tracks: [{ id: 'tf', type: 'audio', name: 'Fade track', clips: [] }], clips: [{ id: 'cf', trackId: 'tf', kind: 'file', name: 'Fade clip', start: 0, duration: 2, offset: 0, audioUrl: '/uploads/audio/f.wav', fadeIn: 0.5, fadeOut: 3 }] });
+    const fadeNorm = fadeDoc.clips[0];
+    ok('normalizeDoc scales fades to fit inside the clip window', Math.abs(fadeNorm.fadeIn + fadeNorm.fadeOut - 2) < 0.002 && fadeNorm.fadeIn > 0.2 && fadeNorm.fadeOut > 1.5);
+    const fadeRound = normalizeDoc(JSON.parse(serializeSave(fadeDoc)).data);
+    ok('clip fades round-trip through save JSON', fadeRound.clips[0].fadeIn === fadeNorm.fadeIn && fadeRound.clips[0].fadeOut === fadeNorm.fadeOut);
+    ok('normalizeDoc promotes out-of-range fade fields without losing the clip', normalizeDoc({ bpm: 100, tracks: [{ id: 'tf2', type: 'audio', name: 'T2', clips: [] }], clips: [{ id: 'cf2', trackId: 'tf2', kind: 'file', name: 'Clamp', start: 0, duration: 5, offset: 0, audioUrl: '/uploads/audio/f.wav', fadeIn: -4, fadeOut: 99 }] }).clips[0].fadeOut === 5);
     const clickTrack = new Float32Array(srT * 2);
     for (const at of [0.2, 0.7, 1.2, 1.7]) {
       const i0 = Math.floor(at * srT);
@@ -1276,11 +1312,14 @@ try {
     ok('panGains is constant-power and centered at 0', Math.abs(pg[0] - 1) < 1e-6 && Math.abs(pg[1]) < 1e-6 && Math.abs(pgMid[0] - Math.SQRT1_2) < 1e-6 && Math.abs(pgMid[1] - Math.SQRT1_2) < 1e-6);
 
     /* Export options, project bundles, stems */
-    eq([EXPORT_FORMATS, EXPORT_SAMPLE_RATES, EXPORT_DEPTHS], [['wav', 'aiff'], [44100, 48000, 96000, 192000], ['16', '24', '32', '32f', '64f']], 'export format constants');
+    eq([EXPORT_FORMATS, EXPORT_SAMPLE_RATES, EXPORT_DEPTHS, FLAC_DEPTHS], [['wav', 'aiff', 'flac'], [44100, 48000, 96000, 192000], ['16', '24', '32', '32f', '64f'], ['16', '24']], 'export format constants');
     eq(resolveExportOptions({}, { format: 'wav', bitDepth: 24, sampleRate: 48000 }), { format: 'wav', bitDepth: 24, float: null, sampleRate: 48000 }, 'resolveExportOptions 24-bit WAV');
     eq(resolveExportOptions({ exportFormat: 'wav', bitDepth: 32, float: '32f', sampleRate: 96000 }), { format: 'wav', bitDepth: 32, float: '32f', sampleRate: 96000 }, 'resolveExportOptions 32-bit float');
     eq(resolveExportOptions({ float: '64f' }, { sampleRate: 192000 }), { format: 'wav', bitDepth: 64, float: '64f', sampleRate: 192000 }, 'resolveExportOptions 64-bit float 192 kHz');
     eq(resolveExportOptions({ exportFormat: 'aiff', depth: '32f', sampleRate: 48000 }), { format: 'aiff', bitDepth: 16, float: null, sampleRate: 48000 }, 'AIFF forces 16-bit PCM');
+    eq(resolveExportOptions({ exportFormat: 'flac', bitDepth: 32, float: '32f', sampleRate: 48000 }), { format: 'flac', bitDepth: 24, float: null, sampleRate: 48000 }, 'FLAC clamps float/32-bit choices to 24-bit integer');
+    eq(resolveExportOptions({ exportFormat: 'flac', bitDepth: '16', sampleRate: 44100 }), { format: 'flac', bitDepth: 16, float: null, sampleRate: 44100 }, 'FLAC keeps 16-bit PCM');
+    ok('export labels describe FLAC depth and rate', exportLabel({ format: 'flac', bitDepth: 24, float: null, sampleRate: 48000 }) === 'FLAC 24-bit · 48 kHz' && exportLabel({ format: 'flac', bitDepth: 16, float: null, sampleRate: 44100 }) === 'FLAC 16-bit · 44.1 kHz');
     ok('export labels describe depth and rate', exportLabel({ format: 'wav', bitDepth: 24, float: null, sampleRate: 48000 }) === 'WAV 24-bit · 48 kHz' && exportLabel({ format: 'wav', bitDepth: 64, float: '64f', sampleRate: 192000 }) === 'WAV 64-bit float · 192 kHz' && exportLabel({ format: 'aiff', bitDepth: 16, float: null, sampleRate: 44100 }) === 'AIFF 16-bit · 44.1 kHz');
     const fakeBuffer = { sampleRate: 44100, numberOfChannels: 2, length: srT, duration: 1, getChannelData: (c) => (c === 0 ? tone2s.subarray(0, srT) : tone2s.subarray(srT / 2, srT / 2 + srT)) };
     const encMix = encodeMixBuffer(fakeBuffer, { format: 'wav', bitDepth: '16', sampleRate: 48000 });
@@ -1290,6 +1329,15 @@ try {
     ok('encodeMixBuffer can emit 64-bit float WAV', parseWavHeader(encF64.bytes).format === 3 && parseWavHeader(encF64.bytes).bitDepth === 64 && parseWavHeader(encF64.bytes).dataBytes === srT * 2 * 8);
     const encAiff = encodeMixBuffer(fakeBuffer, { format: 'aiff', sampleRate: 44100 });
     ok('encodeMixBuffer can emit AIFF', encAiff.ext === 'aiff' && encAiff.mime === 'audio/aiff' && String.fromCharCode(...encAiff.bytes.subarray(8, 12)) === 'AIFF');
+    const encFlac = encodeMixBuffer(fakeBuffer, { format: 'flac', bitDepth: '24', sampleRate: 44100 });
+    const fb = encFlac.bytes;
+    const flacSr = (fb[18] << 12) | (fb[19] << 4) | (fb[20] >> 4);
+    const flacCh = ((fb[20] >> 1) & 7) + 1;
+    const flacBps = (((fb[20] & 1) << 4) | (fb[21] >> 4)) + 1;
+    ok('encodeMixBuffer can emit 24-bit FLAC with a valid STREAMINFO header', encFlac.ext === 'flac' && encFlac.mime === 'audio/flac' && String.fromCharCode(...fb.subarray(0, 4)) === 'fLaC' && ((fb[5] >> 1) & 0x3f) === 0 && flacSr === 44100 && flacCh === 2 && flacBps === 24 && fb.length > 1000 && encFlac.label === 'FLAC 24-bit · 44.1 kHz');
+    const encFlac16 = encodeMixBuffer(fakeBuffer, { format: 'flac', bitDepth: '16', sampleRate: 44100 });
+    const f16 = encFlac16.bytes;
+    ok('16-bit FLAC STREAMINFO reports 16-bit samples', String.fromCharCode(...f16.subarray(0, 4)) === 'fLaC' && (((f16[20] & 1) << 4) | (f16[21] >> 4)) + 1 === 16 && f16.length < encFlac.bytes.length);
     const bundleDoc = { version: 1, bpm: 100, soundfonts: [], tracks: [{ id: 't1' }], clips: [{ id: 'c1', trackId: 't1', audioUrl: '/uploads/audio/a.wav' }, { id: 'c2', trackId: 't1', audioUrl: '/uploads/audio/b.wav' }] };
     eq(collectAudioUrls(bundleDoc), ['/uploads/audio/a.wav', '/uploads/audio/b.wav'], 'collectAudioUrls lists unique clip audio');
     const bundle = buildProjectBundle({ title: 'Bundle Test', data: bundleDoc }, [{ url: '/uploads/audio/a.wav', bytes: new Uint8Array([1, 2, 3, 4]) }]);
