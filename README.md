@@ -1,6 +1,7 @@
 # BandCraft — full-stack music studio
 
 ![Status: unfinished work in progress](https://img.shields.io/badge/status-unfinished%20%C2%B7%20work%20in%20progress-orange)
+![Release: v0.01.beta](https://img.shields.io/badge/release-v0.01.beta-red)
 ![Stack: React 19 · Vite 8 · Express 5 · SQLite](https://img.shields.io/badge/stack-React%2019%20%C2%B7%20Vite%208%20%C2%B7%20Express%205%20%C2%B7%20SQLite-blue)
 
 BandCraft is a browser multitrack studio, a social music community and a real backend. It has its own brand and logo (`#f12c18` red, BandCraft Sans, dark Hot Now feed, white top bar, mobile bottom nav), and every button talks to this project's own API — there is no demo or seed data.
@@ -8,6 +9,8 @@ BandCraft is a browser multitrack studio, a social music community and a real ba
 ## Project status — unfinished
 
 **BandCraft is an unfinished work in progress.** It is a local-first, self-hosted prototype that already runs real music-production workflows end to end, but it is not production-hardened and several planned areas are still incomplete.
+
+**Current release:** [`v0.01.beta`](https://github.com/kangleiamv/bandcraft/releases/tag/v0.01.beta) — the first beta snapshot.
 
 **Working today**
 
