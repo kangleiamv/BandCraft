@@ -248,8 +248,9 @@ export function beatTicksBetween(doc, fromTime, toTime, maxTicks = 4000) {
 }
 
 /**
- * Metronome click schedule in [fromTime, toTime] (with count-in support).
- * Returns [{ time, accent, label }].
+ * Metronome click schedule in [fromTime, toTime].
+ * Returns [{ time, accent, label }]. Labels/counts follow the counted beat
+ * index in the meter, so starting mid-bar still numbers beats correctly.
  */
 export function metronomeEvents(doc, fromTime, toTime) {
   const from = Math.max(0, Number(fromTime) || 0);
@@ -257,12 +258,39 @@ export function metronomeEvents(doc, fromTime, toTime) {
   const beats = beatTicksBetween(doc, from - 1e-6, to + 1e-6);
   const sig = normalizeTimeSignature(doc?.timeSignature);
   const out = [];
-  for (let i = 0; i < beats.length; i++) {
-    const b = beats[i];
+  for (const b of beats) {
     if (b.time < from - 0.005) continue;
-    out.push({ time: b.time, accent: b.accent, label: b.accent ? '1' : String((i % sig.num) + 1) });
+    const beatInBar = ((Math.round(b.beatIndex ?? 0) % sig.num) + sig.num) % sig.num + 1;
+    out.push({ time: b.time, accent: beatInBar === 1, label: String(beatInBar) });
   }
   return out;
+}
+
+/**
+ * Count-in click schedule for `bars` bars at the tempo/time signature active
+ * at the timeline start. Uses the counted beat duration for the meter
+ * denominator (e.g. eighth-note beats in 6/8) so the count-in lasts exactly
+ * the same length as the bars it counts.
+ * Returns { events: [{ time, accent, label, beat, bar }], duration, beatDuration, beatsPerBar, bars }.
+ */
+export function countInSchedule(doc, bars = 1) {
+  const sig = normalizeTimeSignature(doc?.timeSignature);
+  const nBars = Math.max(1, Math.round(Number(bars) || 1));
+  const bpm0 = bpmAtTime(doc, 0) || Number(doc?.bpm) || 92;
+  const beatDuration = (60 / Math.max(MIN_BPM, bpm0)) * (4 / sig.den);
+  const events = [];
+  const total = sig.num * nBars;
+  for (let i = 0; i < total; i++) {
+    const beat = (i % sig.num) + 1;
+    events.push({
+      time: i * beatDuration,
+      accent: beat === 1,
+      label: String(beat),
+      beat,
+      bar: Math.floor(i / sig.num) + 1,
+    });
+  }
+  return { events, duration: total * beatDuration, beatDuration, beatsPerBar: sig.num, bars: nBars };
 }
 
 /** Total number of bars in a duration, rounded up. */

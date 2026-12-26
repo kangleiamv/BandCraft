@@ -4,6 +4,7 @@ import Modal from '../components/Modal.jsx';
 import { formatDuration } from '../utils.js';
 import { decodeBlob, getAudioContext } from './audio.js';
 import { createAutoPitchChain } from './autopitch.js';
+import { countInSchedule } from './tempo.js';
 
 const MAX_REC_SECONDS = 180;
 const METER_BARS = 30;
@@ -44,6 +45,8 @@ export default function RecordModal({
   const analyserRef = useRef(null);
   const sourceNodeRef = useRef(null);
   const apChainRef = useRef(null);
+  const clickNodesRef = useRef([]);
+  const clickDestRef = useRef(null);
   const startAtRef = useRef(startAt);
   const onRecordedRef = useRef(onRecorded);
   const onCloseRef = useRef(onClose);
@@ -101,6 +104,14 @@ export default function RecordModal({
       try { apChainRef.current.dispose(); } catch { /* noop */ }
       apChainRef.current = null;
     }
+    for (const osc of clickNodesRef.current) {
+      try { osc.onended = null; } catch { /* noop */ }
+      try { osc.stop?.(); } catch { /* noop */ }
+      try { osc.disconnect?.(); } catch { /* noop */ }
+    }
+    clickNodesRef.current = [];
+    try { clickDestRef.current?.disconnect(); } catch { /* noop */ }
+    clickDestRef.current = null;
     try { sourceNodeRef.current?.disconnect(); } catch { /* noop */ }
     try { analyserRef.current?.disconnect(); } catch { /* noop */ }
     sourceNodeRef.current = null;
@@ -317,10 +328,42 @@ export default function RecordModal({
     } catch { /* meter is a nice-to-have */ }
 
     const countInBars = cfg.countIn ? Math.max(1, Math.round(Number(cfg.countInBars) || 1)) : 0;
-    const countInMs = countInBars * Math.max(1, beatsPerBar) * (60 / Math.max(40, Number(bpm) || 92)) * 1000;
+    const countInPlan = countInBars
+      ? countInSchedule({ bpm, timeSignature: doc?.timeSignature }, countInBars)
+      : { events: [], duration: 0 };
+    const countInMs = countInPlan.duration * 1000;
+    const clickLeadMs = countInPlan.events.length ? 70 : 0;
     const punchWaitMs = Math.max(0, (effStart - baseStart) * 1000);
-    const delayMs = countInMs + punchWaitMs;
+    const delayMs = clickLeadMs + countInMs + punchWaitMs;
     startAtRef.current = effStart;
+
+    // Audible count-in clicks (accented on beat 1), aligned to the waiting period.
+    if (countInPlan.events.length) {
+      try {
+        const actx = getAudioContext();
+        try { actx.resume?.(); } catch { /* gesture resumes context */ }
+        const dest = actx.createGain();
+        dest.gain.value = 1;
+        dest.connect(actx.destination);
+        clickDestRef.current = dest;
+        const t0 = actx.currentTime + clickLeadMs / 1000;
+        const level = Math.max(0.05, Math.min(1, Number(cfg.metronomeLevel ?? 0.7)));
+        for (const ev of countInPlan.events) {
+          const osc = actx.createOscillator();
+          const g = actx.createGain();
+          osc.frequency.value = ev.accent ? 1568 : 1046;
+          const peak = Math.max(0.0001, level * (ev.accent ? 0.55 : 0.32));
+          const when = Math.max(actx.currentTime, t0 + ev.time);
+          g.gain.setValueAtTime(0.0001, when);
+          g.gain.exponentialRampToValueAtTime(peak, when + 0.002);
+          g.gain.exponentialRampToValueAtTime(0.0001, when + 0.045);
+          osc.connect(g); g.connect(dest);
+          osc.start(when); osc.stop(when + 0.06);
+          osc.onended = () => { try { osc.disconnect(); g.disconnect(); } catch { /* noop */ } };
+          clickNodesRef.current.push(osc);
+        }
+      } catch { /* count-in audio is best-effort; recording timing still runs */ }
+    }
 
     const beginRecorder = () => {
       if (!aliveRef.current || !openRef.current || recorderRef.current !== rec || discardRef.current) return;

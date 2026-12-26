@@ -20,7 +20,7 @@ import { applyNoteEffects } from './noteEffects.js';
 import { docContentEnd } from './model.js';
 import { automationValueAt, docHasModulation, applyLfoToEffects, hasActiveLfo } from './automation.js';
 import {
-  bpmAtTime, metronomeEvents, normalizeTimeSignature, barBeatAtTime, timeAtQuarter, quarterAtTime,
+  bpmAtTime, metronomeEvents, countInSchedule, barBeatAtTime, barQuarters, timeAtQuarter, quarterAtTime,
 } from './tempo.js';
 
 const clampN = (v, a, b, d = 0) => {
@@ -56,8 +56,11 @@ const playIdleClick = (ctx, dest, when, accent, level) => {
     osc.connect(g); g.connect(dest);
     osc.start(t0); osc.stop(t0 + 0.06);
     osc.onended = () => { try { osc.disconnect(); g.disconnect(); } catch { /* noop */ } };
-  } catch { /* noop */ }
+    return osc;
+  } catch { return null; }
 };
+
+const metronomeSignature = (settings) => `${settings?.metronome ? 1 : 0}:${Number(settings?.metronomeLevel ?? 0.7)}`;
 
 export function useTransport({ docRef, onError }) {
   const [playing, setPlaying] = useState(false);
@@ -75,11 +78,25 @@ export function useTransport({ docRef, onError }) {
   const opRef = useRef(0);
   const reschedTimerRef = useRef(0);
   const playRef = useRef(null);
+  const clickNodesRef = useRef([]);
+  const clickDestRef = useRef(null);
+  const clickSigRef = useRef('');
 
   const setPlayhead = useCallback((t) => {
     const v = Math.max(0, Number(t) || 0);
     playheadRef.current = v;
     setPlayheadState(v);
+  }, []);
+
+  const stopClickNodes = useCallback(() => {
+    for (const osc of clickNodesRef.current) {
+      try { osc.onended = null; } catch { /* noop */ }
+      try { osc.stop?.(); } catch { /* already stopped */ }
+      try { osc.disconnect?.(); } catch { /* already disconnected */ }
+    }
+    clickNodesRef.current = [];
+    try { clickDestRef.current?.disconnect(); } catch { /* already disconnected */ }
+    clickDestRef.current = null;
   }, []);
 
   const clearSources = useCallback(() => {
@@ -88,6 +105,7 @@ export function useTransport({ docRef, onError }) {
       try { src.disconnect?.(); } catch { /* already disconnected */ }
     }
     sourcesRef.current = [];
+    stopClickNodes();
     if (chainsRef.current) {
       for (const chain of chainsRef.current.values()) {
         try { chain.dispose(); } catch { /* noop */ }
@@ -109,7 +127,7 @@ export function useTransport({ docRef, onError }) {
       try { masterRef.current.disconnect(); } catch { /* noop */ }
       masterRef.current = null;
     }
-  }, []);
+  }, [stopClickNodes]);
 
   const cancelRaf = useCallback(() => {
     if (rafRef.current) {
@@ -216,7 +234,13 @@ export function useTransport({ docRef, onError }) {
   const play = useCallback(async (fromPos, opts = {}) => {
     const doc = docRef.current;
     if (!doc) return;
+    const settings = doc.settings || {};
     let end = docContentEnd(doc);
+    // A metronome must be usable even before there is audio on the timeline:
+    // give click-only playback four bars at the project meter/tempo.
+    if (end <= 0.02 && settings.metronome) {
+      try { end = Math.max(0.5, timeAtQuarter(doc, barQuarters(doc) * 4)); } catch { end = 4 * 4 * (60 / (doc.bpm || 92)); }
+    }
     if (Number.isFinite(Number(opts?.minEnd))) end = Math.max(end, Number(opts.minEnd));
     if (end <= 0.02) {
       onError?.('Your timeline is empty — record a take, import audio or open Beat Maker first.');
@@ -234,7 +258,6 @@ export function useTransport({ docRef, onError }) {
 
     const ctx = getAudioContext();
     const audible = audibleTracksFor(doc);
-    const settings = doc.settings || {};
 
     const candidates = doc.clips.filter((c) => (
       audible.has(c.trackId) && c.kind !== 'midi' && c.start + c.duration > startAt + 0.002
@@ -356,6 +379,7 @@ export function useTransport({ docRef, onError }) {
     const startCtxTime = ctx.currentTime + 0.07;
     const sources = [];
     const scheduled = [];
+    let scheduledClicks = 0;
     const liveTracks = new Map();
 
     // Per-track bus: gain → [AutoPitch] → [effects] → pan → output bus / master.
@@ -402,44 +426,44 @@ export function useTransport({ docRef, onError }) {
       try { chain.refreshSidechains?.(keyResolver); } catch { /* noop */ }
     }
 
-    // Metronome / count-in click source.
+    // Metronome / count-in click source. Click voices are tracked so Stop/Pause
+    // cancels every future click instead of letting them ring out on the timeline.
     let clickDest = null;
     const metroLevel = clampN(settings.metronomeLevel, 0, 1, 0.7);
     let countInDur = 0;
-    let countInClicks = [];
+    let countIn = { events: [] };
     if (settings.countIn && !opts?.loop) {
-      try {
-        const ts = normalizeTimeSignature(doc.timeSignature || latestDoc.timeSignature);
-        const bars = Math.max(1, Math.round(Number(settings.countInBars) || 1));
-        const beatsPerBar = ts.num;
-        const bpm0 = bpmAtTime(latestDoc, 0) || latestDoc.bpm || 92;
-        countInDur = (60 / bpm0) * beatsPerBar * bars;
-        for (let b = 0; b < beatsPerBar * bars; b++) {
-          countInClicks.push({ at: (60 / bpm0) * b, accent: b % beatsPerBar === 0 });
-        }
-      } catch { countInDur = 0; countInClicks = []; }
+      try { countIn = countInSchedule(latestDoc, settings.countInBars); countInDur = countIn.duration; }
+      catch { countIn = { events: [] }; countInDur = 0; }
     }
-    if (settings.metronome || countInDur > 0) {
+    if (settings.metronome || countIn.events.length > 0) {
       try {
         clickDest = ctx.createGain();
         clickDest.gain.value = 1;
         clickDest.connect(ctx.destination);
-      } catch { clickDest = null; }
+        clickDestRef.current = clickDest;
+      } catch { clickDest = null; clickDestRef.current = null; }
     }
-    if (countInDur > 0 && clickDest) {
-      for (const c of countInClicks) playIdleClick(ctx, clickDest, startCtxTime + c.at, c.accent, metroLevel);
+    if (countIn.events.length > 0 && clickDest) {
+      for (const c of countIn.events) {
+        const osc = playIdleClick(ctx, clickDest, startCtxTime + c.time, c.accent, metroLevel);
+        if (osc) { clickNodesRef.current.push(osc); scheduledClicks += 1; }
+      }
     }
     const playbackStartCtx = startCtxTime + countInDur;
     if (settings.metronome && clickDest) {
       try {
-        const events = metronomeEvents(latestDoc, startAt, end, { countIn: false });
+        const events = metronomeEvents(latestDoc, startAt, end);
         for (const ev of events) {
+          if (ev.time >= end - 0.001) continue;
           const when = playbackStartCtx + (ev.time - startAt);
           if (when < ctx.currentTime) continue;
-          playIdleClick(ctx, clickDest, when, ev.accent, metroLevel);
+          const osc = playIdleClick(ctx, clickDest, when, ev.accent, metroLevel);
+          if (osc) { clickNodesRef.current.push(osc); scheduledClicks += 1; }
         }
       } catch (err) { console.warn('[metronome] could not schedule clicks', err); }
     }
+    clickSigRef.current = metronomeSignature(settings);
 
     for (const clip of candidates) {
       const dest = liveTracks.get(clip.trackId)?.item?.input;
@@ -535,9 +559,10 @@ export function useTransport({ docRef, onError }) {
       }
     }
 
-    if (!scheduled.length && !opts?.allowSilent) {
+    if (!scheduled.length && !scheduledClicks && !opts?.allowSilent) {
       for (const item of [...chains.values(), ...apChains.values(), ...extraChains]) { try { item.dispose(); } catch { /* noop */ } }
       try { master.disconnect(); masterComp.disconnect(); clickDest?.disconnect(); } catch { /* noop */ }
+      stopClickNodes();
       masterRef.current = null;
       onError?.('Nothing audible to play — check which tracks are muted or soloed.');
       return;
@@ -563,7 +588,7 @@ export function useTransport({ docRef, onError }) {
     cancelRaf();
     if (docHasModulation(latestDoc)) applyLiveAutomation(startAt);
     rafRef.current = requestAnimationFrame(tick);
-  }, [applyLiveAutomation, cancelRaf, docRef, halt, onError, tick]);
+  }, [applyLiveAutomation, cancelRaf, docRef, halt, onError, stopClickNodes, tick]);
   playRef.current = play;
 
   const pause = useCallback(() => {
@@ -605,6 +630,51 @@ export function useTransport({ docRef, onError }) {
     playheadRef.current = v;
     setPlayheadState(v);
   }, [docRef, halt]);
+
+  /**
+   * Live metronome toggle / click-level updates while transport is running.
+   * Cancels pending clicks and reschedules the remaining clicks from the
+   * current playback position without restarting the audio graph.
+   */
+  const refreshMetronome = useCallback((docNow) => {
+    if (!playingRef.current || !docNow) return;
+    const sched = schedRef.current;
+    if (!sched) return;
+    const settings = docNow.settings || {};
+    const sig = metronomeSignature(settings);
+    if (clickSigRef.current === sig) return;
+    clickSigRef.current = sig;
+    stopClickNodes();
+    if (!settings.metronome) return;
+    let ctx;
+    try { ctx = getAudioContext(); } catch { return; }
+    const now = ctx.currentTime;
+    const inCountIn = now < sched.startCtxTime;
+    const pos = inCountIn
+      ? sched.fromPos
+      : Math.max(sched.fromPos, Math.min(sched.end, sched.fromPos + (now - sched.startCtxTime)));
+    if (pos >= sched.end - 0.02) return;
+    let dest = null;
+    try {
+      dest = ctx.createGain();
+      dest.gain.value = 1;
+      dest.connect(ctx.destination);
+      clickDestRef.current = dest;
+    } catch { dest = null; }
+    if (!dest) return;
+    const level = clampN(settings.metronomeLevel, 0, 1, 0.7);
+    const base = inCountIn ? sched.startCtxTime : now + 0.035;
+    try {
+      const events = metronomeEvents(docNow, pos, sched.end);
+      for (const ev of events) {
+        if (ev.time >= sched.end - 0.001) continue;
+        const when = base + (ev.time - pos);
+        if (when < now) continue;
+        const osc = playIdleClick(ctx, dest, when, ev.accent, level);
+        if (osc) clickNodesRef.current.push(osc);
+      }
+    } catch (err) { console.warn('[metronome] could not refresh clicks', err); }
+  }, [stopClickNodes]);
 
   /**
    * Push the latest per-track effect chains, buses and master chain into the
@@ -679,7 +749,8 @@ export function useTransport({ docRef, onError }) {
         pos = sched.fromPos + Math.max(0, now - sched.startCtxTime);
       } catch { /* noop */ }
       if (pos >= sched.end - 0.04) return;
-      play(pos);
+      // Resume without replaying the count-in when the mix changes mid-playback.
+      play(pos, { loop: true });
     }, 130);
   }, [play]);
 
@@ -695,7 +766,7 @@ export function useTransport({ docRef, onError }) {
 
   return {
     playing, playingRef, playhead, playheadRef,
-    play, pause, stop, toggle, seek, setPlayhead, scheduleReschedule, refreshEffects, getPosition,
+    play, pause, stop, toggle, seek, setPlayhead, scheduleReschedule, refreshEffects, refreshMetronome, getPosition,
   };
 }
 

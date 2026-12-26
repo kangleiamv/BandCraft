@@ -53,7 +53,7 @@ import {
 } from '../src/studio/loops.js';
 import {
   COMMON_TIME_SIGNATURES, DEFAULT_TIME_SIGNATURE, MAX_TEMPO_POINTS, barBeatAtTime, barStartTime, bpmAtTime,
-  formatTimeSignature, metronomeEvents, normalizeTempoMap, normalizeTimeSignature, quarterAtTime,
+  countInSchedule, formatTimeSignature, metronomeEvents, normalizeTempoMap, normalizeTimeSignature, quarterAtTime,
   snapTimeTempo, tempoSegments, timeAtQuarter,
 } from '../src/studio/tempo.js';
 import {
@@ -1400,6 +1400,12 @@ try {
     eq(normalizeTempoMap(Array.from({ length: 90 }, (_, i) => ({ time: i + 1, bpm: 100 + i })), 100).length, MAX_TEMPO_POINTS, 'tempo map capped');
     const clicks = metronomeEvents({ bpm: 120, timeSignature: { num: 4, den: 4 }, tempoMap: [] }, 0, 2);
     ok('metronomeEvents accents beat 1 of each bar', clicks.length === 5 && clicks[0].accent === true && clicks[1].accent === false && clicks[3].accent === false && clicks[0].label === '1' && clicks[4].accent === true && clicks[4].time === 2);
+    const midBarClicks = metronomeEvents({ bpm: 120, timeSignature: { num: 4, den: 4 }, tempoMap: [] }, 1, 2);
+    ok('metronomeEvents labels beats correctly when starting mid-bar', midBarClicks.length === 3 && midBarClicks.map((c) => c.label).join(',') === '3,4,1' && midBarClicks[2].accent === true && midBarClicks[2].time === 2);
+    const count44 = countInSchedule({ bpm: 120, timeSignature: { num: 4, den: 4 }, tempoMap: [] }, 1);
+    ok('countInSchedule gives one 4/4 bar of accented clicks', count44.events.length === 4 && Math.abs(count44.duration - 2) < 1e-9 && Math.abs(count44.beatDuration - 0.5) < 1e-9 && count44.events[0].accent === true && count44.events[1].accent === false && Math.abs(count44.events[3].time - 1.5) < 1e-9);
+    const count68 = countInSchedule({ bpm: 120, timeSignature: { num: 6, den: 8 }, tempoMap: [] }, 2);
+    ok('countInSchedule follows the meter denominator (6/8 count-in matches bar length)', count68.events.length === 12 && Math.abs(count68.beatDuration - 0.25) < 1e-9 && Math.abs(count68.duration - 3) < 1e-9 && count68.events.filter((c) => c.accent).map((c) => c.time).join(',') === '0,1.5' && count68.events[5].label === '6' && count68.events[6].bar === 2);
 
     /* Automation + LFO */
     const lane = upsertAutomationPoint({ id: 'l1', target: 'volume', points: [] }, 1, 0.5);

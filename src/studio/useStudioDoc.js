@@ -208,7 +208,7 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
   const {
     playing, playhead, toggle: transportToggle, pause: transportPause, stop: transportStop,
     seek: transportSeek, setPlayhead, scheduleReschedule, playingRef, playheadRef,
-    refreshEffects, getPosition, play: transportPlay,
+    refreshEffects, refreshMetronome, getPosition, play: transportPlay,
   } = transport;
 
   /* ------------------------------------------------------------------ */
@@ -494,6 +494,15 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
     if (playingRef.current) refreshEffects(docRef.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fxSig]);
+
+  // Live metronome toggle / click level changes while transport is running.
+  const clickSig = useMemo(() => (doc
+    ? `${doc.settings?.metronome ? 1 : 0}:${doc.settings?.metronomeLevel ?? 0.7}`
+    : ''), [doc]);
+  useEffect(() => {
+    if (playingRef.current) refreshMetronome(docRef.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clickSig]);
 
   // Live AutoPitch: push preset/level/key/scale changes into running chains; rebuild only
   // when the set of enabled tracks changes (wet chain has to be inserted/removed).
