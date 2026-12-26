@@ -15,7 +15,7 @@ import usePageTitle from '../hooks/usePageTitle.js';
 const TABS = [
   { id: 'projects', label: 'Projects', icon: FolderOpen, hint: 'Unreleased and published studio sessions' },
   { id: 'published', label: 'Published', icon: Disc3, hint: 'Tracks released to your profile and feeds' },
-  { id: 'liked', label: 'Liked songs', icon: Heart, hint: 'Tracks you’ve liked across BandLab' },
+  { id: 'liked', label: 'Liked songs', icon: Heart, hint: 'Tracks you’ve liked across BandCraft' },
 ];
 
 export default function LibraryPage() {

@@ -1859,7 +1859,7 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
       }))),
     }));
     const bytes = encodeMidi({ tracks, bpm: cur.bpm, timeSignature: cur.timeSignature, name: cur.title });
-    downloadBlob(new Blob([bytes], { type: 'audio/midi' }), `${safeFileName(cur.title, 'bandlab')}.mid`);
+    downloadBlob(new Blob([bytes], { type: 'audio/midi' }), `${safeFileName(cur.title, 'bandcraft')}.mid`);
     toast('MIDI file exported (.mid)', 'success');
     return true;
   }, [toast]);
@@ -2199,7 +2199,7 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
       }
       if (!stemFiles.length) throw new Error('No audible tracks could be rendered for stems.');
       const zip = buildStemsZip(stemFiles);
-      const filename = `${safeFileName(cur.title, 'bandlab')} - Stems.zip`;
+      const filename = `${safeFileName(cur.title, 'bandcraft')} - Stems.zip`;
       downloadBlob(new Blob([zip], { type: 'application/zip' }), filename);
       toast(`Stems exported: ${filename} — master + ${count} track stem${count === 1 ? '' : 's'} (${exportLabel(opts)})${skipped ? `, ${skipped} skipped` : ''}`, 'success');
       return true;
@@ -2233,7 +2233,7 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
         masterEffects: cur.masterEffects, buses: cur.buses, groups: cur.groups, settings: cur.settings, sampleRate: opts.sampleRate,
       });
       const enc = encodeMixBuffer(mix.buffer, opts);
-      const filename = `${safeFileName(cur.title, 'bandlab-mix')} - Mix.${enc.ext}`;
+      const filename = `${safeFileName(cur.title, 'bandcraft-mix')} - Mix.${enc.ext}`;
       downloadBlob(enc.blob, filename);
       toast(`Mixdown exported as “${filename}” (${enc.label} · ${(enc.blob.size / 1048576).toFixed(1)} MB)`, 'success');
       return enc.options;
@@ -2246,14 +2246,14 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
     }
   }, [handleStemsExport, toast]);
 
-  /** Bundle the project document + every uploaded audio file into a .blproj ZIP. */
+  /** Bundle the project document + every uploaded audio file into a .bcproj ZIP. */
   const exportProject = useCallback(async () => {
     const cur = docRef.current;
     if (!cur) return false;
     try {
       const audioFiles = await fetchProjectAudio(cur);
       const { zip } = buildProjectBundle({ title: cur.title, data: docData(cur) }, audioFiles);
-      const filename = `${safeFileName(cur.title, 'bandlab-project')}.blproj`;
+      const filename = `${safeFileName(cur.title, 'bandcraft-project')}.bcproj`;
       downloadBlob(new Blob([zip], { type: 'application/zip' }), filename);
       toast(`Project exported as “${filename}” — ${audioFiles.length} audio file${audioFiles.length === 1 ? '' : 's'} bundled`, 'success');
       return true;
@@ -2263,7 +2263,7 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
     }
   }, [toast]);
 
-  /** Import a .blproj bundle: re-upload its audio, remap clip URLs and replace the project (undoable). */
+  /** Import a .bcproj bundle (or a legacy .blproj export): re-upload its audio, remap clip URLs and replace the project (undoable). */
   const importProjectFile = useCallback(async (file) => {
     const cur = docRef.current;
     if (!cur || !file) return false;

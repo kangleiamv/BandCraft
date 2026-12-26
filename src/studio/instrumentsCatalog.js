@@ -1,5 +1,5 @@
 /**
- * BandLab Studio — virtual instruments catalog.
+ * BandCraft Studio — virtual instruments catalog.
  *
  * A real, fully synthesized library spanning drum kits, pianos & keys, synths,
  * basses, guitars, strings, brass, winds, mallets & percussion, world instruments

@@ -19,7 +19,7 @@ function depthOf(settings) {
 
 /**
  * Export & Import hub: mixdown (WAV/AIFF/FLAC · 16/24/32-bit PCM or 32/64-bit
- * float · 44.1/48/96/192 kHz), stems ZIP, .blproj project bundles and MIDI files.
+ * float · 44.1/48/96/192 kHz), stems ZIP, .bcproj project bundles and MIDI files.
  */
 export default function ExportModal({
   open, onClose, doc, mixing = false, onUpdateSettings, onMixdown, onStemsExport,
@@ -157,16 +157,16 @@ export default function ExportModal({
 
         <section className="exp-card">
           <h3><FolderOpen size={15} /> {tr('projectFile')}</h3>
-          <p className="set-note">A <code>.blproj</code> bundle is a ZIP with the project document plus every uploaded audio file, so it opens anywhere.</p>
+          <p className="set-note">A <code>.bcproj</code> bundle is a ZIP with the project document plus every uploaded audio file, so it opens anywhere.</p>
           <div className="exp-actions">
             <button type="button" className="btn btn-outline-dark" onClick={exportProj} disabled={Boolean(busy)}>
-              {busy === 'project' ? <Loader2 size={15} className="spin" /> : <FileUp size={15} />} Export project (.blproj)
+              {busy === 'project' ? <Loader2 size={15} className="spin" /> : <FileUp size={15} />} Export project (.bcproj)
             </button>
             <button type="button" className="btn btn-outline-dark" onClick={() => projRef.current?.click()} disabled={Boolean(busy)}>
               {busy === 'import-project' ? <Loader2 size={15} className="spin" /> : <FolderOpen size={15} />} {busy === 'import-project' ? 'Importing…' : 'Import project'}
             </button>
           </div>
-          <input ref={projRef} type="file" accept=".blproj,.zip,application/zip" className="st-file-input" onChange={importProject} tabIndex={-1} aria-hidden="true" />
+          <input ref={projRef} type="file" accept=".bcproj,.blproj,.zip,application/zip" className="st-file-input" onChange={importProject} tabIndex={-1} aria-hidden="true" />
         </section>
 
         <section className="exp-card">

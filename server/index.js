@@ -983,7 +983,7 @@ app.use((err, req, res, next) => {
 });
 
 const server = app.listen(PORT, '0.0.0.0', () => {
-  console.log(`BandLab rebuilt server listening on http://localhost:${PORT}`);
+  console.log(`BandCraft server listening on http://localhost:${PORT}`);
 });
 
 const cleanup = setInterval(() => {

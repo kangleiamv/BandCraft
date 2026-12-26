@@ -32,7 +32,7 @@ function textEvent(type, text) {
 }
 
 /** Build a format-1 MIDI file from tracks [{ name, channel, notes:[{midi,start,duration,velocity}] }]. */
-export function encodeMidi({ tracks = [], bpm = 120, timeSignature = { num: 4, den: 4 }, ppq = 480, name = 'BandLab' } = {}) {
+export function encodeMidi({ tracks = [], bpm = 120, timeSignature = { num: 4, den: 4 }, ppq = 480, name = 'BandCraft' } = {}) {
   const division = Math.max(24, Math.min(960, Math.round(ppq)));
   const secPerQuarter = 60 / (Number(bpm) || 120);
   const secToTick = (s) => Math.max(0, Math.round((Number(s) || 0) * division / secPerQuarter));
@@ -41,7 +41,7 @@ export function encodeMidi({ tracks = [], bpm = 120, timeSignature = { num: 4, d
 
   // Tempo + time signature + track name meta track.
   const usPerQuarter = Math.round(60000000 / Math.max(20, Number(bpm) || 120));
-  const nameBytes = Array.from(enc.encode((name || 'BandLab').slice(0, 40))).slice(0, 127);
+  const nameBytes = Array.from(enc.encode((name || 'BandCraft').slice(0, 40))).slice(0, 127);
   add(0, 0, [0xff, 0x03, nameBytes.length, ...nameBytes]);
   add(0, 1, [0xff, 0x51, 0x03, (usPerQuarter >> 16) & 0xff, (usPerQuarter >> 8) & 0xff, usPerQuarter & 0xff]);
   const sig = normalizeTimeSignature(timeSignature);

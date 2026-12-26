@@ -29,7 +29,7 @@ export default function ServicesPage() {
   return (
     <div className="services-page page-bg">
       <div className="services-hero">
-        <span className="kicker"><Sparkles size={14} /> BandLab services</span>
+        <span className="kicker"><Sparkles size={14} /> BandCraft services</span>
         <h1>Everything you need to make, share and grow.</h1>
         <p>Every service below is part of this build and connected to the same account, library and audio backend.</p>
         <div className="services-stats">

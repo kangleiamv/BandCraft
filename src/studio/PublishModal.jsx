@@ -262,7 +262,7 @@ function PublishSuccess({ result, onClose, toast }) {
         <CoverArt seed={track.id} title={track.title} color={track.coverColor} rounded={22} className="ps-art" />
         <span className="ps-check"><CheckCircle2 size={30} /></span>
       </div>
-      <span className="ps-kicker"><Sparkles size={14} /> {result.updated ? 'Release updated' : 'Published to BandLab'}</span>
+      <span className="ps-kicker"><Sparkles size={14} /> {result.updated ? 'Release updated' : 'Published to BandCraft'}</span>
       <h3>{result.updated ? `“${track.title}” has a fresh mix.` : `“${track.title}” is live!`}</h3>
       <p>
         {result.updated

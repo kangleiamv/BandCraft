@@ -1,5 +1,5 @@
 /**
- * End-to-end API test for the BandLab rebuild backend.
+ * End-to-end API test for the BandCraft backend.
  * Starts an isolated server with a throwaway data directory, then exercises
  * auth, projects, real audio uploads, publishing, social actions and cleanup.
  * Run with: pnpm test:api
@@ -71,9 +71,10 @@ import {
   pitchShiftChannels, resampleChannels, timeStretchChannels, toMono,
 } from '../src/studio/audioTools.js';
 import {
-  buildProjectBundle, buildStemsZip, collectAudioUrls, encodeMixBuffer, exportLabel, parseProjectBundle,
+  PROJECT_FORMAT, buildProjectBundle, buildStemsZip, collectAudioUrls, encodeMixBuffer, exportLabel, parseProjectBundle,
   remapProjectAudio, resolveExportOptions,
 } from '../src/studio/projectFile.js';
+import { zipStore } from '../src/studio/zip.js';
 import { detectPitch, freqToMidi, midiToFreq, noteLabelFromMidi, scopePoints, spectrumBands, tuneInfoFromFreq } from '../src/studio/tuner.js';
 import { encodeMidi, parseMidi } from '../src/studio/midiFile.js';
 import { makeEffect, normalizeEffectEntry, normalizeEffectLfo } from '../src/studio/effectsModel.js';
@@ -1594,6 +1595,9 @@ try {
     ok('project bundle is a ZIP carrying project.json', bundle.zip.length > 100 && String.fromCharCode(...bundle.zip.subarray(0, 2)) === 'PK');
     const parsedBundle = parseProjectBundle(bundle.zip);
     ok('project bundle round-trips title, data and audio asset', parsedBundle.title === 'Bundle Test' && parsedBundle.data.bpm === 100 && parsedBundle.assets.length === 1 && parsedBundle.assets[0].url === '/uploads/audio/a.wav' && Array.from(parsedBundle.assets[0].data).join(',') === '1,2,3,4');
+    eq(PROJECT_FORMAT, 'bandcraft-project', 'project bundles use the BandCraft format id');
+    const legacyManifest = new TextEncoder().encode(JSON.stringify({ format: 'bandlab-project', version: 1, title: 'Legacy Bundle', data: bundleDoc, assets: [] }));
+    ok('legacy project bundles still import after the BandCraft rename', parseProjectBundle(zipStore([{ name: 'project.json', data: legacyManifest }])).title === 'Legacy Bundle');
     let bundleErr = '';
     try { parseProjectBundle(new Uint8Array([80, 75, 3, 4, 0, 0])); } catch (err) { bundleErr = err.message; }
     ok('invalid project bundle throws a readable error', /ZIP|project/i.test(bundleErr));

@@ -42,7 +42,7 @@ export default function Landing() {
     <div className="landing">
       <header className="landing-nav">
         <div className="landing-nav-inner">
-          <Link to="/" aria-label="BandLab home"><Logo height={30} light /></Link>
+          <Link to="/" aria-label="BandCraft home"><Logo height={30} light /></Link>
           <nav className="landing-links" aria-label="Landing navigation">
             <a href="#studio">Studio</a>
             <a href="#features">Features</a>
@@ -50,7 +50,7 @@ export default function Landing() {
           </nav>
           <div className="landing-actions">
             {user ? (
-              <Link to="/discover/hot-now" className="btn btn-white">Open BandLab</Link>
+              <Link to="/discover/hot-now" className="btn btn-white">Open BandCraft</Link>
             ) : (
               <>
                 <Link to="/login" className="landing-login">Log in</Link>
@@ -71,7 +71,7 @@ export default function Landing() {
             <h1>Make music <span className="grad-text">anywhere.</span><br />Share it with everyone.</h1>
             <p className="hero-sub">
               Record, arrange, mix and release original tracks right from your browser.
-              BandLab rebuilt gives you a full multitrack studio, a real community and a backend that saves every idea.
+              BandCraft gives you a full multitrack studio, a real community and a backend that saves every idea.
             </p>
             <div className="hero-ctas">
               <Link to={user ? '/studio' : '/signup'} className="btn btn-red btn-lg"><Sparkles size={18} /> Start creating free</Link>
@@ -94,7 +94,7 @@ export default function Landing() {
             </div>
           </div>
 
-          <div className="hero-visual" aria-label="BandLab Studio preview">
+          <div className="hero-visual" aria-label="BandCraft Studio preview">
             <div className="hero-visual-bg" />
             <div className="hero-window">
               <div className="hw-top">
@@ -209,7 +209,7 @@ export default function Landing() {
             <>
               <div className="section-head row">
                 <div>
-                  <span className="kicker">Live on BandLab</span>
+                  <span className="kicker">Live on BandCraft</span>
                   <h2>Hear what creators are dropping.</h2>
                 </div>
                 <Link to="/discover/hot-now" className="btn btn-outline">Open Hot Now <ArrowRight size={16} /></Link>
@@ -227,7 +227,7 @@ export default function Landing() {
               <div className="ce-copy">
                 <span className="kicker">Fresh platform, real music</span>
                 <h2>Every song here was made by a real creator. Be the first to press publish.</h2>
-                <p>This is a brand-new, independent BandLab build with its own database, accounts and audio pipeline. Nothing on the feed is filler — what you publish is what people hear.</p>
+                <p>BandCraft is a brand-new, independent music platform with its own database, accounts and audio pipeline. Nothing on the feed is filler — what you publish is what people hear.</p>
                 <div className="ce-actions">
                   <Link to="/signup" className="btn btn-red btn-lg"><Mic2 size={18} /> Create your account</Link>
                   <Link to="/feed" className="btn btn-outline btn-lg"><Radio size={17} /> See the community</Link>
@@ -270,7 +270,7 @@ export default function Landing() {
           </div>
         </div>
         <div className="landing-container footer-bottom">
-          <span>© {new Date().getFullYear()} BandLab rebuilt — independent full-stack project with its own backend.</span>
+          <span>© {new Date().getFullYear()} BandCraft — independent full-stack project with its own backend.</span>
           <span className="footer-badges"><span><Heart size={12} /> Built for creators</span><span><Share2 size={12} /> Share everywhere</span></span>
         </div>
       </footer>

@@ -1,5 +1,5 @@
 /**
- * BandLab Studio — AutoPitch vocal effect panel.
+ * BandCraft Studio — AutoPitch vocal effect panel.
  *
  * Per audio track: on/off, Level, 24 presets across 4 categories
  * (Essentials, Hip Hop, Hyperpop, Sci-Fi), Key + Scale (14 scales including a

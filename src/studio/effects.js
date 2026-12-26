@@ -1,5 +1,5 @@
 /**
- * BandLab Studio audio-effects engine.
+ * BandCraft Studio audio-effects engine.
  *
  * Every effect in the catalog is real Web Audio DSP. Per-track chains are built from
  * native biquads / delays / waveshapers / compressors / convolvers plus a custom

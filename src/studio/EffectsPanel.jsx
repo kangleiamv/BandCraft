@@ -1,10 +1,10 @@
 /**
- * Studio Effects panel — BandLab-style effects browser + per-track pedal chain.
+ * Studio Effects panel — BandCraft effects browser + per-track pedal chain.
  *
  * Left: preset library (12 factory groups, search, add / replace).
  * Right: the selected track's chain (up to 20 pedals), each rendered with real
  * controls bound to persisted effect params. "Add Effect" opens the grouped
- * picker with every BandLab effect.
+ * picker with every built-in effect.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {

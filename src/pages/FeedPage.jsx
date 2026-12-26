@@ -398,7 +398,7 @@ export default function FeedPage() {
 
         <aside className="feed-side">
           <section className="side-card card">
-            <div className="side-card-head"><h3>BandLab services</h3><Link to="/services">All</Link></div>
+            <div className="side-card-head"><h3>BandCraft services</h3><Link to="/services">All</Link></div>
             <div className="side-services">
               <Link to="/studio"><span style={{ background: '#fff0ee', color: '#f12c18' }}><Headphones size={19} /></span><small>Studio</small></Link>
               <Link to="/explore"><span style={{ background: '#eef7ff', color: '#0ea5e9' }}><Compass size={19} /></span><small>Explore</small></Link>
@@ -423,7 +423,7 @@ export default function FeedPage() {
             </section>
           ) : (
             <section className="side-card side-join card">
-              <div className="side-join-art"><CoverArt seed="join-bandlab" title="Create" rounded={14} /></div>
+              <div className="side-join-art"><CoverArt seed="join-bandcraft" title="Create" rounded={14} /></div>
               <h3>Make your first track today</h3>
               <p>Free studio, real instruments and a community ready to listen.</p>
               <Link to="/signup" className="btn btn-red side-cta">Create free account</Link>
@@ -459,13 +459,13 @@ export default function FeedPage() {
 
           <section className="side-card side-promo">
             <div className="side-promo-bars">{Array.from({ length: 20 }, (_, i) => <i key={i} style={{ height: `${16 + ((i * 37) % 70)}%` }} />)}</div>
-            <span className="side-promo-kicker"><Sparkles size={13} /> BandLab Studio</span>
+            <span className="side-promo-kicker"><Sparkles size={13} /> BandCraft Studio</span>
             <h3>Your next release starts with one idea.</h3>
             <p>Record, program beats, mix and publish — right from your browser.</p>
             <Link to="/studio" className="btn btn-white btn-sm">Open Studio <ChevronRight size={15} /></Link>
           </section>
 
-          <p className="feed-side-foot">BandLab rebuilt · real accounts, real audio, real posts.</p>
+          <p className="feed-side-foot">BandCraft · real accounts, real audio, real posts.</p>
         </aside>
       </div>
 

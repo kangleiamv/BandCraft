@@ -29,7 +29,7 @@ export default function StudioStart() {
   }, []);
 
   useEffect(() => { load(); }, [load]);
-  useEffect(() => { document.title = 'Studio — BandLab'; }, []);
+  useEffect(() => { document.title = 'Studio — BandCraft'; }, []);
 
   const createProject = async (template) => {
     if (creating) return;
@@ -56,7 +56,7 @@ export default function StudioStart() {
     <div className="studio-start">
       <header className="ss-header">
         <div className="ss-header-left">
-          <Link to="/discover/hot-now" className="ss-logo" aria-label="BandLab home"><Logo height={27} light /></Link>
+          <Link to="/discover/hot-now" className="ss-logo" aria-label="BandCraft home"><Logo height={27} light /></Link>
           <span className="ss-divider" />
           <span className="ss-studio-tag"><Headphones size={14} /> Studio</span>
         </div>
@@ -71,7 +71,7 @@ export default function StudioStart() {
         <div className="ss-glow ss-glow-a" aria-hidden="true" />
         <div className="ss-glow ss-glow-b" aria-hidden="true" />
         <div className="ss-hero">
-          <span className="ss-eyebrow"><span className="pulse-dot" /> BandLab Studio</span>
+          <span className="ss-eyebrow"><span className="pulse-dot" /> BandCraft Studio</span>
           <h1>Start something <span className="grad-text">worth hearing.</span></h1>
           <p>Open a blank timeline or let the Beat Maker lay down the first groove. Everything you make autosaves to your library.</p>
         </div>
@@ -174,7 +174,7 @@ export default function StudioStart() {
       </main>
 
       <footer className="ss-foot">
-        <Link to="/discover/hot-now"><ArrowLeft size={14} /> Back to BandLab</Link>
+        <Link to="/discover/hot-now"><ArrowLeft size={14} /> Back to BandCraft</Link>
         <span>Autosave is always on in Studio.</span>
       </footer>
     </div>

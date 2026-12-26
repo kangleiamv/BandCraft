@@ -1,5 +1,5 @@
 /**
- * BandLab Studio — MIDI Editor.
+ * BandCraft Studio — MIDI Editor.
  *
  * A real piano-roll editor for MIDI clips on instrument tracks: draw / select
  * tools, drag + resize notes, double-click add/remove, velocity lane with

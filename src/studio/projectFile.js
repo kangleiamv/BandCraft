@@ -1,8 +1,8 @@
 /**
- * Project file bundles (.blproj) and audio export helpers.
+ * Project file bundles (.bcproj) and audio export helpers.
  *
  * A project bundle is a standard ZIP (stored entries) containing:
- *   project.json           — { format: 'bandlab-project', version: 1, title, exportedAt, data, assets }
+ *   project.json           — { format: 'bandcraft-project', version: 1, title, exportedAt, data, assets }
  *   audio/<n>-<name>.<ext> — the original uploaded audio referenced by the clips
  *
  * Import re-uploads those audio files through the normal /api/audio pipeline and
@@ -13,8 +13,10 @@ import { zipStore, unzipStore } from './zip.js';
 import { encodeWavPCM, encodeAiff, resampleChannels } from './audioTools.js';
 import { encodeFlac } from './flacEncoder.js';
 
-export const PROJECT_FORMAT = 'bandlab-project';
+export const PROJECT_FORMAT = 'bandcraft-project';
 export const PROJECT_VERSION = 1;
+/** Bundles exported before the BandCraft rename still import cleanly. */
+const LEGACY_PROJECT_FORMATS = ['bandlab-project'];
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -78,17 +80,18 @@ export function buildProjectBundle({ title = 'Untitled project', data }, audioFi
 
 /**
  * Parse a project bundle. Returns { title, data, assets: [{ url, name, data }] }.
- * Throws a readable error when the archive is not a BandLab project bundle.
+ * Throws a readable error when the archive is not a BandCraft project bundle.
  */
 export function parseProjectBundle(input) {
   let entries;
   try { entries = unzipStore(input); } catch { throw new Error('That file is not a valid ZIP archive.'); }
   const rawManifest = entries.get('project.json');
-  if (!rawManifest) throw new Error('This ZIP does not contain a BandLab project (project.json is missing).');
+  if (!rawManifest) throw new Error('This ZIP does not contain a BandCraft project (project.json is missing).');
   let manifest;
   try { manifest = JSON.parse(dec.decode(rawManifest)); } catch { throw new Error('The project manifest inside this archive is unreadable.'); }
-  if (manifest?.format !== PROJECT_FORMAT || !manifest.data || typeof manifest.data !== 'object') {
-    throw new Error('This archive is not a BandLab project bundle.');
+  const formatOk = manifest?.format === PROJECT_FORMAT || LEGACY_PROJECT_FORMATS.includes(manifest?.format);
+  if (!formatOk || !manifest.data || typeof manifest.data !== 'object') {
+    throw new Error('This archive is not a BandCraft project bundle.');
   }
   const assets = [];
   for (const a of Array.isArray(manifest.assets) ? manifest.assets : []) {

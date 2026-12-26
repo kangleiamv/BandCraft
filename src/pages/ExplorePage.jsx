@@ -95,7 +95,7 @@ export default function ExplorePage() {
     <div className="explore-page page-bg">
       <div className="explore-hero">
         <div className="explore-hero-inner">
-          <span className="kicker"><CompassIcon /> Explore BandLab</span>
+          <span className="kicker"><CompassIcon /> Explore BandCraft</span>
           <h1>Find your next favorite sound.</h1>
           <p>Search real tracks and artists from the community, or dive into a genre.</p>
           <form className="explore-search" onSubmit={submit} role="search">

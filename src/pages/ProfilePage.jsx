@@ -79,7 +79,7 @@ export default function ProfilePage() {
       <div className="profile-page page-bg">
         <div className="profile-missing card">
           <div className="profile-missing-art"><Music2 size={30} /></div>
-          <h1>@{username} isn't on BandLab</h1>
+          <h1>@{username} isn't on BandCraft</h1>
           <p>This profile doesn't exist yet — or the username was changed. The name might be free if you want to claim it.</p>
           <div className="profile-missing-actions">
             <Link to="/explore" className="btn btn-dark"><Users size={16} /> Explore artists</Link>
@@ -269,7 +269,7 @@ function EditProfileModal({ open, onClose, profile, onSaved }) {
   const previewUser = { displayName: form.displayName || profile.displayName, username: profile.username, avatarColor: form.avatarColor, avatarUrl: form.avatarUrl };
 
   return (
-    <Modal open={open} onClose={onClose} title="Edit profile" subtitle="This is how listeners see you across BandLab." size="md">
+    <Modal open={open} onClose={onClose} title="Edit profile" subtitle="This is how listeners see you across BandCraft." size="md">
       <form className="edit-profile-form" onSubmit={save}>
         {error && <div className="form-error" role="alert">{error}</div>}
         <div className="edit-avatar-row">

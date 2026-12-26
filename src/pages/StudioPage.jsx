@@ -71,7 +71,7 @@ function StudioHeader({ doc, user, saveState, lastSavedAt, canUndo, canRedo, imp
     <header className="st-header">
       <div className="st-header-left">
         <Link to="/studio" className="st-back" aria-label="All projects" title="All projects"><ArrowLeft size={18} /></Link>
-        <Link to="/discover/hot-now" className="st-brand" aria-label="BandLab home"><Logo height={22} light /></Link>
+        <Link to="/discover/hot-now" className="st-brand" aria-label="BandCraft home"><Logo height={22} light /></Link>
         <span className="st-badge">{tr('studio')}</span>
         <div className="st-title-wrap">
           <input
@@ -690,8 +690,8 @@ export default function StudioPage() {
   }, [finishMidiRecord, midiRecording, openMicRecord, startMidiRecord]);
 
   useEffect(() => {
-    document.title = doc?.title ? `${doc.title} — Studio — BandLab` : 'Studio — BandLab';
-    return () => { document.title = 'BandLab'; };
+    document.title = doc?.title ? `${doc.title} — Studio — BandCraft` : 'Studio — BandCraft';
+    return () => { document.title = 'BandCraft'; };
   }, [doc?.title]);
 
   // The beat template opens Beat Maker once; drop the flag so reloads stay in the editor.

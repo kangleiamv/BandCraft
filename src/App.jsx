@@ -59,7 +59,7 @@ function NotFound() {
   usePageTitle('Page not found');
   return (
     <div className="notfound-page">
-      <Link to="/" className="notfound-logo" aria-label="BandLab home"><Logo height={30} /></Link>
+      <Link to="/" className="notfound-logo" aria-label="BandCraft home"><Logo height={30} /></Link>
       <div className="notfound-card">
         <span className="notfound-code">404</span>
         <h1>This page went off-beat.</h1>

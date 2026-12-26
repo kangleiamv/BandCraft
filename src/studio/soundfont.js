@@ -2,7 +2,7 @@
  * SoundFont (SF2) support:
  *  - parseSf2(): real RIFF/sfbk parser (sdta/smpl + pdta phdr/pbag/pmod/pgen/
  *    inst/ibag/imod/igen/shdr) producing playable key/velocity zones.
- *  - Built-in "BandLab Studio Essentials" SoundFont generated from real
+ *  - Built-in "BandCraft Studio Essentials" SoundFont generated from real
  *    synthesised sample waveforms so SoundFont instruments work out of the box.
  *  - ensureSoundfontLoaded()/registerSoundfontFile() for user .sf2 uploads.
  *  - scheduleSoundfontNote(): sample playback through Web Audio with key/vel
@@ -308,7 +308,7 @@ export function initBuiltinSoundfont() {
       gain,
     }],
   }));
-  registerSoundfont({ id: BUILTIN_ID, name: 'BandLab Studio Essentials.sf2', url: '', builtin: true, presets });
+  registerSoundfont({ id: BUILTIN_ID, name: 'BandCraft Studio Essentials.sf2', url: '', builtin: true, presets });
   return getSoundfontAsset(BUILTIN_ID);
 }
 

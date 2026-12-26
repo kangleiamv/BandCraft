@@ -1,5 +1,5 @@
 /**
- * BandLab Studio — Virtual Instruments panel.
+ * BandCraft Studio — Virtual Instruments panel.
  *
  * Real-time instrument library (178 instruments from 11 families), an on-screen
  * 2-octave piano or 16-pad drum surface, computer Musical Typing, Web MIDI input,

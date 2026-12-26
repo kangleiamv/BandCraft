@@ -1,5 +1,5 @@
 /**
- * BandLab audio-effects catalog — generated from BandLab Audio Engine metadata (v10.2.35),
+ * BandCraft audio-effects catalog — generated from the reference audio-engine metadata (v10.2.35),
  * extended with the open-source Honeydew effect pack (46 effects in their own group).
  * 124 user-facing effects across 17 categories, 245 active factory presets across 12 groups,
  * plus 5 legacy hidden effects referenced by mastering/shared-reverb presets.

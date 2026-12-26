@@ -110,14 +110,14 @@ export default function TopBar() {
       )}
       <div className="topbar">
         <div className="topbar-left">
-          <Link to={homeTo} className="topbar-logo" aria-label="BandLab home"><Logo height={28} /></Link>
+          <Link to={homeTo} className="topbar-logo" aria-label="BandCraft home"><Logo height={28} /></Link>
           <div className="apps-wrap" ref={appsRef}>
             <button type="button" className="icon-btn apps-btn" onClick={() => setAppsOpen((v) => !v)} aria-label="Open services" aria-expanded={appsOpen}>
               <LayoutGrid size={19} />
             </button>
             {appsOpen && (
               <div className="apps-popover">
-                <div className="popover-label">BandLab services</div>
+                <div className="popover-label">BandCraft services</div>
                 <div className="apps-grid">
                   {SERVICES.map((s) => (
                     <Link key={s.to} to={s.to} className="app-tile" onClick={() => setAppsOpen(false)}>
@@ -149,7 +149,7 @@ export default function TopBar() {
               value={q}
               onChange={(e) => setQ(e.target.value)}
               placeholder="Search for tracks, artists, genres"
-              aria-label="Search BandLab"
+              aria-label="Search BandCraft"
               autoComplete="off"
             />
             {q && <button type="button" className="search-clear" onClick={() => setQ('')} aria-label="Clear search"><X size={14} /></button>}
@@ -208,7 +208,7 @@ export function MobileTopBar({ dark = false }) {
   if (dark) return null;
   return (
     <header className="mobile-topbar">
-      <Link to={user ? '/discover/hot-now' : '/'} className="mobile-logo" aria-label="BandLab home"><Logo height={24} /></Link>
+      <Link to={user ? '/discover/hot-now' : '/'} className="mobile-logo" aria-label="BandCraft home"><Logo height={24} /></Link>
       <div className="mobile-topbar-actions">
         <Link to="/explore" className="icon-btn" aria-label="Search"><Search size={20} /></Link>
         {user ? (

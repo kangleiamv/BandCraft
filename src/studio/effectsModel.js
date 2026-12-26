@@ -230,7 +230,7 @@ export function isParamVisible(effectSlug, paramSlug, params) {
   return true;
 }
 
-/** Human-readable value for a param (BandLab-style display ranges). */
+/** Human-readable value for a param (DAW-style display ranges). */
 export function formatParamValue(def, value) {
   if (!def) return '';
   if (def.kind === 'bool') return value ? 'On' : 'Off';

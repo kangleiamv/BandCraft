@@ -578,7 +578,7 @@ export function encodeFlac(channels, sampleRate, { bitDepth = 16, tags = null } 
   info.put(frames, 36);
   for (let i = 0; i < 16; i++) info.put(0, 8); // MD5 unknown
 
-  const comment = Array.isArray(tags) && tags.length ? vorbisComment('BandLab Studio', tags) : null;
+  const comment = Array.isArray(tags) && tags.length ? vorbisComment('BandCraft Studio', tags) : null;
   const bodyLen = body.reduce((s, b) => s + b.length, 0);
   const commentLen = comment ? 4 + comment.length : 0;
   const out = new Uint8Array(4 + 4 + 34 + commentLen + bodyLen);

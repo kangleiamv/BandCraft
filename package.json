@@ -1,9 +1,9 @@
 {
-  "name": "bandlab-rebuilt",
+  "name": "bandcraft",
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "A full-stack music creation and sharing platform inspired by BandLab, with its own backend, browser studio and real audio pipelines.",
+  "description": "BandCraft — a full-stack music creation and sharing platform with its own backend, browser studio and real audio pipelines.",
   "scripts": {
     "dev:server": "node server/index.js",
     "dev:web": "vite --host 0.0.0.0",

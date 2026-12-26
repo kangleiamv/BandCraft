@@ -7,7 +7,7 @@ import { allInstruments } from './instrumentsCatalog.js';
 import { MAX_TRACKS } from './model.js';
 
 /**
- * BandLab Studio — "Add a track" chooser.
+ * BandCraft Studio — "Add a track" chooser.
  *
  * Opens from every Add Track control (toolbar Track button, timeline + Track
  * corner button and the Add track row). Instead of dropping a blank lane

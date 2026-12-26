@@ -11,7 +11,7 @@ export const SOUNDFONT_FAMILY = { id: 'soundfonts', name: 'SoundFonts', desc: 'l
 export const BUILTIN_SOUNDFONT_ID = 'builtin-essentials';
 export const BUILTIN_SOUNDFONT_META = {
   id: BUILTIN_SOUNDFONT_ID,
-  name: 'BandLab Studio Essentials.sf2',
+  name: 'BandCraft Studio Essentials.sf2',
   url: '',
   builtin: true,
   presets: ['Studio Grand', 'Electric Piano', 'Warm Strings', 'Choir Ahh', 'Synth Bass', 'Glass Bells']

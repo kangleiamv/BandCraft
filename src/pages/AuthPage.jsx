@@ -60,7 +60,7 @@ export default function AuthPage({ mode = 'login' }) {
         <div className="auth-art-glow a" />
         <div className="auth-art-glow b" />
         <div className="auth-art-top">
-          <Link to="/" aria-label="Back to BandLab home"><Logo height={30} light /></Link>
+          <Link to="/" aria-label="Back to BandCraft home"><Logo height={30} light /></Link>
           <Link to="/" className="auth-back"><ArrowLeft size={15} /> Back home</Link>
         </div>
         <div className="auth-art-body">
@@ -85,7 +85,7 @@ export default function AuthPage({ mode = 'login' }) {
         </div>
         <div className="auth-card">
           <div className="auth-card-head">
-            <span className="auth-kicker">{isSignup ? 'Join BandLab' : 'Welcome back'}</span>
+            <span className="auth-kicker">{isSignup ? 'Join BandCraft' : 'Welcome back'}</span>
             <h2>{isSignup ? 'Create your free account' : 'Log in to your studio'}</h2>
             <p>{isSignup ? 'Start making music in under a minute. No credit card, no installs.' : 'Pick up where you left off — your projects, tracks and followers are waiting.'}</p>
           </div>
@@ -102,7 +102,7 @@ export default function AuthPage({ mode = 'login' }) {
                 <div className="field">
                   <label htmlFor="username">Username</label>
                   <div className="input-wrap"><AtSign size={16} /><input id="username" value={form.username} onChange={set('username')} placeholder="yourartistname" maxLength={24} autoCapitalize="none" autoComplete="username" /></div>
-                  <span className="field-hint">Your profile lives at bandlab /{form.username.trim().toLowerCase() || 'username'}</span>
+                  <span className="field-hint">Your profile lives at BandCraft /{form.username.trim().toLowerCase() || 'username'}</span>
                 </div>
                 <div className="field">
                   <label htmlFor="email">Email</label>
@@ -147,7 +147,7 @@ export default function AuthPage({ mode = 'login' }) {
             {isSignup ? (
               <span>Already making music here? <Link to={`/login${qs}`}>Log in</Link></span>
             ) : (
-              <span>New to BandLab? <Link to={`/signup${qs}`}>Create a free account</Link></span>
+              <span>New to BandCraft? <Link to={`/signup${qs}`}>Create a free account</Link></span>
             )}
           </div>
           {isSignup && <p className="auth-terms">By creating an account you agree to keep the community respectful and only upload music you have the rights to share.</p>}

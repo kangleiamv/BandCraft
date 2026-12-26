@@ -380,12 +380,12 @@ for (const rate of [44100, 48000, 96000, 192000, 22050, 8000, 12345, 1000, 65535
 
 // 6. Tags block.
 {
-  const bytes = encodeFlac([sine(6000, 440, 48000)], 48000, { bitDepth: 24, tags: [['TITLE', 'Test Song'], ['ARTIST', 'BandLab']] });
+  const bytes = encodeFlac([sine(6000, 440, 48000)], 48000, { bitDepth: 24, tags: [['TITLE', 'Test Song'], ['ARTIST', 'BandCraft']] });
   const dec = decodeFlac(bytes);
   assert.ok(dec.comment && dec.comment.length > 0, 'VORBIS_COMMENT present');
   const text = Buffer.from(dec.comment).toString('latin1');
-  ok(text.includes('TITLE=Test Song') && text.includes('ARTIST=BandLab'), 'tags readable');
-  ok(text.startsWith('\x0e\x00\x00\x00BandLab Studio'), 'vendor string');
+  ok(text.includes('TITLE=Test Song') && text.includes('ARTIST=BandCraft'), 'tags readable');
+  ok(text.startsWith('\x10\x00\x00\x00BandCraft Studio'), 'vendor string');
 }
 
 // 7. Invalid input throws readable errors.
