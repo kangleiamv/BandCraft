@@ -1,6 +1,31 @@
 # BandCraft — full-stack music studio
 
+![Status: unfinished work in progress](https://img.shields.io/badge/status-unfinished%20%C2%B7%20work%20in%20progress-orange)
+![Stack: React 19 · Vite 8 · Express 5 · SQLite](https://img.shields.io/badge/stack-React%2019%20%C2%B7%20Vite%208%20%C2%B7%20Express%205%20%C2%B7%20SQLite-blue)
+
 BandCraft is a browser multitrack studio, a social music community and a real backend. It has its own brand and logo (`#f12c18` red, BandCraft Sans, dark Hot Now feed, white top bar, mobile bottom nav), and every button talks to this project's own API — there is no demo or seed data.
+
+## Project status — unfinished
+
+**BandCraft is an unfinished work in progress.** It is a local-first, self-hosted prototype that already runs real music-production workflows end to end, but it is not production-hardened and several planned areas are still incomplete.
+
+**Working today**
+
+- Full studio: multitrack timeline with real decoded waveforms, clip editing, undo/redo, autosave, and responsive mobile/desktop layouts.
+- Real Web Audio DSP: effects, virtual instruments, SoundFonts, MIDI editing, AutoPitch, Vocal Tune Studio, Flayr Tune, WAV/AIFF/FLAC mixdowns and stems, project bundles and MIDI exchange.
+- Own backend: Express 5 + `node:sqlite` auth, projects, uploads, publishing, community feed, Songtree branches, and health/backup tooling.
+- Automated checks: API suite (856 assertions), Flayr Tune DSP suite (141 checks), plus standalone FLAC and key-detection checks.
+
+**Unfinished / not yet done**
+
+- **Production hardening:** no password reset or email verification, no rate limiting or abuse controls, no moderation/reporting tools, no managed migrations beyond the v1 schema bootstrap, and no CI/deployment configuration in this repository.
+- **Collaboration:** Songtree is asynchronous branching; real-time multiplayer editing and live jam sessions are not implemented.
+- **Audio gaps:** Neural Amp Modeler / TONE3000 inference, VST3/AU plug-ins, MP3/OGG mixdown encoding and server-side audio rendering are not bundled.
+- **Mobile polish:** the studio and modals are responsive and tuned for phones, but deep editing (trim, fades, MIDI piano roll) is still easier with a pointer/keyboard, and OS drag-and-drop of audio files is mostly desktop-only.
+- **UI and localization:** studio chrome supports 8 languages, while social pages and some modal copy are English-only; accessibility and touch targets still need a systematic pass.
+- **Testing:** API/DSP checks are automated, but there is no committed browser E2E or visual-regression suite yet.
+
+Treat the repository as an experimental build and back up anything important rather than relying on it as your only studio or data store.
 
 ## Quick start
 
@@ -197,7 +222,7 @@ src/
                   Avatar, Logo, Modal
   context/        AuthContext, PlayerContext, ToastContext
   hooks/          usePageTitle
-  styles/         theme.css + social/studio/studio-effects/studio-instruments/studio-vocaltune/studio-flayrtune/studio-modals/studio-advanced
+  styles/         theme.css + social/studio/studio-effects/studio-instruments/studio-vocaltune/studio-flayrtune/studio-modals/studio-advanced/studio-mobile
 tests/
   api.test.mjs        Isolated end-to-end API suite (856 assertions, `pnpm test:api`)
   flayr.test.mjs      Flayr Tune DSP suite ported from Flayr Tune's `engine_test.cpp` (141 checks, `pnpm test:dsp`)
@@ -214,3 +239,7 @@ tests/
 - Instruments, SoundFonts, AutoPitch, Vocal Tune Studio, Flayr Tune, Beat Maker grids/custom samples, Live Performance, Mixer routing/automation, Analyzer, Loop Browser, Songtree and its branches, all export formats and the 8 languages are unlocked for every account. New state lives in the existing project `data` JSON (`tempoMap`, `timeSignature`, `tracks[].automation`, `tracks[].groupId/output/sends`, `tracks[].flayrTune`, `groups`, `buses`, `masterEffects`, `soundfonts`, `settings`, clip `gain/timeStretch/pitchShift/followTempo/fadeIn/fadeOut`, automation point `shape { kind, tension }`, `clip.vocalTune`, `clip.notes`), so old projects keep loading and publish/fork round-trips preserve everything.
 - Instruments and SoundFont presets are original Web Audio synthesis recipes / parsed SF2 data; no third-party sample libraries are bundled.
 - Mobile is the primary reference viewport (the studio is tuned for phones first, desktop second); all new modals were checked at 381×632 and desktop widths.
+
+## License
+
+No repository-wide license has been selected yet; this is a private, unfinished work in progress. Third-party-derived components remain under their own licenses: the Flayr Tune port is AGPL-3.0-or-later (see `THIRD_PARTY_NOTICES.md` and `licenses/FlayrTune-AGPL-3.0.txt`) and Honeydew-derived DSP is GPL-3.0-or-later (see `THIRD_PARTY_NOTICES.md`). Review those obligations before distributing or publishing the code.
