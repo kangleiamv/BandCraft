@@ -6,6 +6,30 @@
 
 BandCraft is a browser multitrack studio, a social music community and a real backend. It has its own brand and logo (`#f12c18` red, BandCraft Sans, dark Hot Now feed, white top bar, mobile bottom nav), and every button talks to this project's own API — there is no demo or seed data.
 
+## Screenshots
+
+### Desktop Studio
+
+![BandCraft Studio desktop timeline with audio clip and clip actions](docs/screenshots/studio-desktop.jpg)
+
+### Mobile Studio
+
+<p align="center">
+  <img src="docs/screenshots/studio-mobile.jpg" alt="BandCraft Studio mobile layout with compact toolbar and timeline" width="360" />
+</p>
+
+### Effects & presets
+
+![BandCraft Add Effect picker with 124 effects](docs/screenshots/effects-picker.jpg)
+
+### Virtual Instruments
+
+![BandCraft Virtual Instruments panel with piano keys, Smart Chords and Arpeggiator](docs/screenshots/instruments.jpg)
+
+### Flayr Tune
+
+![Flayr Tune pitch correction editor inside BandCraft](docs/screenshots/flayr-tune.jpg)
+
 ## Project status — unfinished
 
 **BandCraft is an unfinished work in progress.** It is a local-first, self-hosted prototype that already runs real music-production workflows end to end, but it is not production-hardened and several planned areas are still incomplete.
