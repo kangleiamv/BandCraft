@@ -186,6 +186,47 @@ export function isParamVisible(effectSlug, paramSlug, params) {
     if (paramSlug === 'intervalTimeSec') return p.intervalUnitSelection === 'intervalTimeSec';
     if (paramSlug === 'intervalTimeBeats') return p.intervalUnitSelection !== 'intervalTimeSec';
   }
+  // Honeydew effects mirror the reference panels' mode-dependent controls.
+  if (effectSlug === 'hdNoteEcho') {
+    if (paramSlug === 'delay') return !p.sync;
+    if (paramSlug === 'delaySync') return Boolean(p.sync);
+  }
+  if (effectSlug === 'hdTapeStop') {
+    if (paramSlug === 'stopTime' || paramSlug === 'startTime') return !p.sync;
+    if (paramSlug === 'stopBeats' || paramSlug === 'startBeats') return Boolean(p.sync);
+  }
+  if (effectSlug === 'hdArpeggiator') {
+    if (paramSlug === 'rate') return Boolean(p.sync);
+    if (paramSlug === 'rateMs') return !p.sync;
+  }
+  if (effectSlug === 'hdModulator') {
+    const source = p.source || 'envelope';
+    const env = source === 'envelope';
+    if (paramSlug === 'gain' || paramSlug === 'attack' || paramSlug === 'release') return env;
+    if (paramSlug === 'sync') return !env;
+    if (paramSlug === 'rate') return !env && !p.sync;
+    if (paramSlug === 'division') return !env && Boolean(p.sync);
+    if (paramSlug === 'shape') return source === 'lfo';
+    if (paramSlug === 'smooth') return source === 'random';
+  }
+  if (effectSlug === 'hdWaveshaper') {
+    if (paramSlug === 'lfoRateFree') return !p.lfoSync;
+    if (paramSlug === 'lfoRate') return Boolean(p.lfoSync);
+  }
+  if (effectSlug === 'hdWowFlutter') {
+    if (paramSlug === 'wowRate' || paramSlug === 'flutterRate') return !p.sync;
+    if (paramSlug === 'wowRateSync' || paramSlug === 'flutterRateSync') return Boolean(p.sync);
+    if (paramSlug === 'randomRateSync') return false;
+  }
+  if (effectSlug === 'hdCombFilter') {
+    const manual = (p.mode || 'manual') === 'manual';
+    if (paramSlug === 'pitch') return manual && !p.snap;
+    if (paramSlug === 'pitchOct' || paramSlug === 'pitchNote') return manual && Boolean(p.snap);
+    if (paramSlug === 'offset') return !manual;
+  }
+  if (effectSlug === 'hdScale') {
+    if (/^note/.test(paramSlug)) return p.scale === 'custom';
+  }
   return true;
 }
 

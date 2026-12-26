@@ -1,10 +1,13 @@
 /**
- * BandLab audio-effects catalog — generated from BandLab Audio Engine metadata (v10.2.35).
- * 74 user-facing effects across 16 categories, 245 active factory presets across 12 groups,
+ * BandLab audio-effects catalog — generated from BandLab Audio Engine metadata (v10.2.35),
+ * extended with the open-source Honeydew effect pack (46 effects in their own group).
+ * 124 user-facing effects across 17 categories, 245 active factory presets across 12 groups,
  * plus 5 legacy hidden effects referenced by mastering/shared-reverb presets.
  * Every effect and preset is available in this build (no membership paywall); the audio
  * engine enforces a maximum of 20 effects per track.
  */
+
+import { HONEYDEW_EFFECTS, HONEYDEW_GROUP } from './effectsCatalogHoneydew.js';
 
 export const FX_ENGINE = "10.2.35";
 export const MAX_EFFECTS_PER_TRACK = 20;
@@ -56,6 +59,7 @@ export const EFFECT_GROUPS = [
   { slug: "reverb", name: "Reverb", desc: "Recreate the ambiance of spaces like rooms, halls, or churches for added depth.", effects: ["oneKnobRoom", "vocalVerb2", "shimmer", "reverbHybrid", "springReverb2", "simpleStudioReverb", "univerb", "convolutionReverb"] },
   { slug: "utility", name: "Utility", desc: "Essential effects for enhancing and shaping sound.", effects: ["antiSqueal", "gain2", "reverser", "stereoSpreader"] },
   { slug: "legacy", name: "Legacy", desc: "Outdated effects nearing deprecation.", effects: ["ddelay"] },
+  HONEYDEW_GROUP,
 ];
 
 export const EFFECTS = {
@@ -456,8 +460,10 @@ const EXTRA_EFFECTS = {
   },
 };
 for (const [slug, def] of Object.entries(EXTRA_EFFECTS)) EFFECTS[slug] = def;
+for (const [slug, def] of Object.entries(HONEYDEW_EFFECTS)) EFFECTS[slug] = def;
 export const EXTRA_EFFECT_SLUGS = Object.keys(EXTRA_EFFECTS);
+export const HONEYDEW_EFFECT_SLUGS = Object.keys(HONEYDEW_EFFECTS);
 
 export const PRESET_SLUGS = Object.keys(PRESETS);
 
-export const FX_CATALOG_STATS = {"effects":78,"groups":16,"presets":245,"presetGroups":12,"hiddenEffects":5};
+export const FX_CATALOG_STATS = {"effects":124,"groups":17,"presets":245,"presetGroups":12,"hiddenEffects":5};

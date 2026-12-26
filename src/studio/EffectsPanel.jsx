@@ -27,6 +27,7 @@ const GROUP_COLOR = {
   recommended: '#c8281a', oneKnob: '#c98a00', polish: '#0b7fb8', ampsCabs: '#9a4a0b', pitchShift: '#6636d8',
   compressors: '#0b7a70', limiter: '#1d4ed8', rhythmic: '#be1f6b', eq: '#a16207', delay: '#0b78a8',
   modulation: '#5b3fd6', distortion: '#b91c1c', saturation: '#c2410c', reverb: '#0e6f86', utility: '#3f4756', legacy: '#52525b',
+  honeydew: '#7c3aed',
 };
 
 function hexToRgb(hex) {

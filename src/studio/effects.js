@@ -11,7 +11,9 @@ import { NOTE_BEATS } from './effectsCatalog.js';
 import { normalizeEffects, paramValueToNorm } from './effectsModel.js';
 import { automationValueAt } from './automation.js';
 import { WORKLET_SRC } from './fx/worklet.js';
+import { HD_WORKLET_SRC, HD_WORKLET_KINDS } from './fx/honeydewWorklet.js';
 import { makeIR } from './fx/ir.js';
+import { HD_BUILDERS } from './honeydewEffects.js';
 
 const clampN = (v, a, b, d = 0) => {
   const n = Number(v);
@@ -28,7 +30,9 @@ const midiRate = (semi) => Math.pow(2, (Number(semi) || 0) / 12);
 let fxWorkletUrl = '';
 function workletUrl() {
   if (!fxWorkletUrl && typeof URL !== 'undefined' && typeof Blob !== 'undefined') {
-    try { fxWorkletUrl = URL.createObjectURL(new Blob([WORKLET_SRC], { type: 'application/javascript' })); } catch { fxWorkletUrl = ''; }
+    try {
+      fxWorkletUrl = URL.createObjectURL(new Blob([WORKLET_SRC, '\n', HD_WORKLET_SRC], { type: 'application/javascript' }));
+    } catch { fxWorkletUrl = ''; }
   }
   return fxWorkletUrl;
 }
@@ -56,17 +60,26 @@ export async function ensureFxWorklet(ctx) {
   return pending;
 }
 
-function makeWorklet(ctx, kind, params, inputs = 1) {
+function makeWorklet(ctx, kind, params, inputs = 1, bpm = 120) {
+  const hd = HD_WORKLET_KINDS.includes(kind);
   if (workletReady.has(ctx) && typeof globalThis.AudioWorkletNode !== 'undefined') {
     try {
-      const node = new globalThis.AudioWorkletNode(ctx, 'bl-fx', {
+      const node = new globalThis.AudioWorkletNode(ctx, hd ? 'hd-fx' : 'bl-fx', {
         numberOfInputs: inputs, numberOfOutputs: 1, outputChannelCount: [2],
         channelCount: 2, channelCountMode: 'clamped-max', channelInterpretation: 'speakers',
-        processorOptions: { kind, params },
+        processorOptions: hd
+          ? { kind, params: Array.from(params || []), bpm: Number.isFinite(Number(bpm)) && Number(bpm) > 0 ? Number(bpm) : 120 }
+          : { kind, params },
       });
       const w = {
-        node, isWorklet: true, params: { ...params },
+        node, isWorklet: true, params: hd ? Array.from(params || []) : { ...params },
         set(patch) {
+          if (hd) {
+            const next = Array.from(patch || []);
+            this.params = next;
+            try { node.port.postMessage({ type: 'params', params: next }); } catch { /* noop */ }
+            return;
+          }
           Object.assign(this.params, patch);
           try { node.port.postMessage({ type: 'params', params: patch }); } catch { /* noop */ }
         },
@@ -82,8 +95,11 @@ function makeWorklet(ctx, kind, params, inputs = 1) {
   }
   const g = ctx.createGain();
   return {
-    node: g, isWorklet: false, params: { ...params },
-    set(patch) { Object.assign(this.params, patch); },
+    node: g, isWorklet: false, params: hd ? Array.from(params || []) : { ...params },
+    set(patch) {
+      if (hd) this.params = Array.from(patch || []);
+      else Object.assign(this.params, patch);
+    },
     dispose() { try { g.disconnect(); } catch { /* noop */ } },
   };
 }
@@ -159,7 +175,7 @@ function makeHelpers(ctx, bpm) {
   return {
     ctx, bpm: tempo, sr: ctx.sampleRate, beat, noteSec: beat,
     ir(key, seconds, opts) { return makeIR(ctx, key, seconds, opts); },
-    worklet(kind, params, inputs = 1) { return makeWorklet(ctx, kind, params, inputs); },
+    worklet(kind, params, inputs = 1) { return makeWorklet(ctx, kind, params, inputs, tempo); },
     set(param, v, tc) { apSet(ctx, param, v, tc); },
     setNow(param, v) { apSetNow(ctx, param, v); },
   };
@@ -2329,10 +2345,15 @@ export const FX_BUILDERS = {
   denoiser: fxDenoiser, dynamicEq: fxDynamicEq, convolutionReverb: fxConvolutionReverb, sidechainCompressor: fxSidechainCompressor,
   // Hidden legacy slugs referenced by factory presets map onto the same DSP engines.
   fiveBandParamEQ: fxFiveBandParamEQ, paramEQ: fxParamEQ, multibandCompr: fxMultibandCompr, reverb: fxLegacyReverb, gain: fxGain,
+  // Honeydew pack: 39 `hd-fx` worklet kernels + 7 pass-through inserts (note effects run offline).
+  ...HD_BUILDERS,
 };
 
 /** Worklet kernel names registered in the processor module. */
-export const FX_WORKLET_KINDS = ['pitch', 'bitcrusher', 'reverser', 'autowah', 'autofilter', 'expgate', 'rhythm', 'ducker', 'transient', 'denoiser', 'dyneq', 'sidechain'];
+export const FX_WORKLET_KINDS = [
+  'pitch', 'bitcrusher', 'reverser', 'autowah', 'autofilter', 'expgate', 'rhythm', 'ducker', 'transient', 'denoiser', 'dyneq', 'sidechain',
+  ...HD_WORKLET_KINDS,
+];
 
 const chainKey = (effects, bpm) =>
   `${fmt(clampN(bpm, 40, 240, 92), 3)}#` + (effects || []).filter((e) => !e.bypass)

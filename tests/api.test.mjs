@@ -12,8 +12,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  EFFECTS, EFFECT_GROUPS, FX_CATALOG_STATS, MAX_EFFECTS_PER_TRACK, PRESETS, PRESET_GROUPS,
+  EFFECTS, EFFECT_GROUPS, FX_CATALOG_STATS, HONEYDEW_EFFECT_SLUGS, MAX_EFFECTS_PER_TRACK, PRESETS, PRESET_GROUPS,
 } from '../src/studio/effectsCatalog.js';
+import { HONEYDEW_EFFECTS } from '../src/studio/effectsCatalogHoneydew.js';
+import { HD_BUILDERS, HD_PARAM_BUILDERS, normalizeHdParams } from '../src/studio/honeydewEffects.js';
+import { HD_WORKLET_KINDS, HD_WORKLET_SRC } from '../src/studio/fx/honeydewWorklet.js';
+import { NOTE_EFFECT_SLUGS, applyNoteEffects } from '../src/studio/noteEffects.js';
 import {
   defaultParams, formatParamValue, getEffect, isParamVisible, normalizeEffects, paramDef, presetToEffects,
 } from '../src/studio/effectsModel.js';
@@ -311,14 +315,14 @@ try {
   /* ---------------- audio effects catalog + persistence ---------------- */
   let savedFxCount = 0;
   {
-    eq(FX_CATALOG_STATS, { effects: 78, groups: 16, presets: 245, presetGroups: 12, hiddenEffects: 5 }, 'effect catalog stats');
+    eq(FX_CATALOG_STATS, { effects: 124, groups: 17, presets: 245, presetGroups: 12, hiddenEffects: 5 }, 'effect catalog stats');
     const allFx = Object.values(EFFECTS);
-    eq(allFx.length, 83, 'catalog has 83 effects (78 visible + 5 legacy)');
-    eq(allFx.filter((e) => !e.hidden).length, 78, '78 user-facing effects');
+    eq(allFx.length, 129, 'catalog has 129 effects (124 visible + 5 legacy)');
+    eq(allFx.filter((e) => !e.hidden).length, 124, '124 user-facing effects');
     eq(allFx.filter((e) => e.hidden).map((e) => e.slug).sort(), ['fiveBandParamEQ', 'gain', 'multibandCompr', 'paramEQ', 'reverb'], 'legacy hidden effects');
-    eq(EFFECT_GROUPS.length, 16, '16 effect groups');
+    eq(EFFECT_GROUPS.length, 17, '17 effect groups');
     const grouped = EFFECT_GROUPS.flatMap((g) => g.effects);
-    eq(new Set(grouped).size, 78, 'effect groups cover all 78 visible effects');
+    eq(new Set(grouped).size, 124, 'effect groups cover all 124 visible effects');
     ok('grouped effects are visible and exist', grouped.every((slug) => EFFECTS[slug] && !EFFECTS[slug].hidden));
     ok('every visible effect belongs to at least one group', allFx.filter((e) => !e.hidden).every((e) => grouped.includes(e.slug)));
     eq(PRESET_GROUPS.length, 12, '12 preset groups');
@@ -367,6 +371,184 @@ try {
     eq(formatParamValue(paramDef('gain2', 'gain'), 3.5), '3.5 dB', 'param display formatting');
     eq(isParamVisible('pingpongDelay', 'delayTimeSec', { delayUnitSelection: 'delayTimeBeats' }), false, 'inactive unit param is hidden');
     eq(isParamVisible('pingpongDelay', 'delayTimeBeats', { delayUnitSelection: 'delayTimeBeats' }), true, 'active unit param is shown');
+
+    /* ---------------- Honeydew effect pack (daijro/honeydew port) ---------------- */
+    {
+      const HD_SLUGS = Object.keys(HONEYDEW_EFFECTS);
+      eq(HD_SLUGS.length, 46, '46 Honeydew effects in the catalog');
+      eq(HONEYDEW_EFFECT_SLUGS, HD_SLUGS, 'catalog exports every Honeydew slug');
+      eq(HD_SLUGS.filter((s) => EFFECTS[s]).length, 46, 'Honeydew effects merged into EFFECTS');
+      eq(EFFECT_GROUPS.find((g) => g.slug === 'honeydew')?.effects, HD_SLUGS, 'Honeydew group lists all 46 effects');
+      ok('all Honeydew effects are visible, new and grouped', HD_SLUGS.every((s) => !EFFECTS[s].hidden && EFFECTS[s].isNew && EFFECTS[s].groups.includes('honeydew') && EFFECTS[s].params.length > 0));
+      eq(HD_WORKLET_KINDS.length, 39, '39 live Honeydew DSP kernels');
+      eq(Object.keys(HD_PARAM_BUILDERS).sort(), [...HD_WORKLET_KINDS].sort(), 'one parameter encoder per live kernel');
+      eq(Object.keys(HD_BUILDERS).sort(), [...HD_SLUGS].sort(), 'one Web Audio builder per Honeydew effect');
+      eq(NOTE_EFFECT_SLUGS.length, 5, '5 note effects run offline on MIDI');
+      ok('note effects have pass-through audio builders', NOTE_EFFECT_SLUGS.every((s) => typeof HD_BUILDERS[s] === 'function' && !HD_WORKLET_KINDS.includes(s)));
+      ok('Tuner and Analyzer are non-worklet utility inserts', ['hdTuner', 'hdAnalyzer'].every((s) => EFFECTS[s] && !HD_WORKLET_KINDS.includes(s)));
+
+      // Normalization in human units matches the generic effect normalizer
+      for (const slug of HD_SLUGS) {
+        eq(normalizeHdParams(slug, {}), normalizeEffects([{ slug }])[0].params, `${slug} defaults normalize identically`);
+      }
+      const hdRaw = normalizeEffects([{ slug: 'hdFilter', params: { frequency: 999999, resonance: -20, kind: 'bogus', slope: '48', junk: 1 } }]);
+      eq(hdRaw[0].params, { frequency: 20171.1, resonance: 0, kind: 'lp', slope: '48' }, 'Honeydew float clamp, enum fallback and unknown param drop');
+      eq(
+        normalizeHdParams('hdFilter', { frequency: '1234.5678912', resonance: 'nope' }),
+        normalizeEffects([{ slug: 'hdFilter', params: { frequency: '1234.5678912', resonance: 'nope' } }])[0].params,
+        'Honeydew and catalog normalization agree on dirty input',
+      );
+      eq(normalizeHdParams('nope', {}), {}, 'unknown Honeydew slug normalizes to empty');
+
+      // Mode-dependent parameter visibility (mirrors the Honeydew reference panels)
+      eq(isParamVisible('hdModulator', 'gain', { source: 'envelope' }), true, 'envelope shows Gain');
+      eq(isParamVisible('hdModulator', 'gain', { source: 'lfo' }), false, 'LFO hides envelope controls');
+      eq(isParamVisible('hdModulator', 'rate', { source: 'lfo', sync: false }), true, 'free LFO shows Rate');
+      eq(isParamVisible('hdModulator', 'division', { source: 'lfo', sync: false }), false, 'free LFO hides Division');
+      eq(isParamVisible('hdModulator', 'division', { source: 'random', sync: true }), true, 'synced Random shows Division');
+      eq(isParamVisible('hdModulator', 'shape', { source: 'lfo' }), true, 'LFO shows Shape');
+      eq(isParamVisible('hdModulator', 'shape', { source: 'random' }), false, 'Random hides Shape');
+      eq(isParamVisible('hdModulator', 'smooth', { source: 'random' }), true, 'Random shows Smooth');
+      eq(isParamVisible('hdModulator', 'sync', { source: 'envelope' }), false, 'Envelope hides Sync');
+      eq(isParamVisible('hdCombFilter', 'pitch', { mode: 'manual', snap: false }), true, 'manual unsnapped comb shows Freq');
+      eq(isParamVisible('hdCombFilter', 'pitchOct', { mode: 'manual', snap: false }), false, 'manual unsnapped hides note snap');
+      eq(isParamVisible('hdCombFilter', 'pitchOct', { mode: 'manual', snap: true }), true, 'manual snapped shows Octave');
+      eq(isParamVisible('hdCombFilter', 'offset', { mode: 'manual' }), false, 'manual hides tracking offset');
+      eq(isParamVisible('hdCombFilter', 'offset', { mode: 'audioPitch' }), true, 'tracking shows offset');
+      eq(isParamVisible('hdWaveshaper', 'lfoRate', { lfoSync: true }), true, 'synced waveshaper LFO shows synced rate');
+      eq(isParamVisible('hdWaveshaper', 'lfoRateFree', { lfoSync: true }), false, 'synced waveshaper hides free rate');
+      eq(isParamVisible('hdWaveshaper', 'lfoRate', { lfoSync: false }), false, 'free waveshaper hides synced rate');
+      eq(isParamVisible('hdWowFlutter', 'wowRate', { sync: false }), true, 'free wow/flutter shows Wow Rate');
+      eq(isParamVisible('hdWowFlutter', 'wowRateSync', { sync: true }), true, 'synced wow/flutter shows synced Wow Rate');
+      eq(isParamVisible('hdWowFlutter', 'randomRateSync', { sync: true }), false, 'unused random sync enum is hidden');
+      eq(isParamVisible('hdTapeStop', 'stopBeats', { sync: true }), true, 'synced tape stop shows beat times');
+      eq(isParamVisible('hdTapeStop', 'stopTime', { sync: false }), true, 'free tape stop shows ms times');
+      eq(isParamVisible('hdTapeStop', 'stopTime', { sync: true }), false, 'synced tape stop hides ms times');
+      eq(isParamVisible('hdArpeggiator', 'rate', { sync: true }), true, 'synced arp shows Rate');
+      eq(isParamVisible('hdArpeggiator', 'rateMs', { sync: true }), false, 'synced arp hides ms rate');
+      eq(isParamVisible('hdNoteEcho', 'delaySync', { sync: true }), true, 'synced echo shows delay note');
+      eq(isParamVisible('hdNoteEcho', 'delay', { sync: true }), false, 'synced echo hides free delay');
+      eq(isParamVisible('hdScale', 'noteC', { scale: 'major' }), false, 'preset scale hides note buttons');
+      eq(isParamVisible('hdScale', 'noteC', { scale: 'custom' }), true, 'custom scale shows note buttons');
+
+      // Offline note-effect transforms applied before instrument scheduling
+      const noteIn = [{ midi: 60, start: 0, duration: 0.5, velocity: 100 }, { midi: 64, start: 0.5, duration: 0.5, velocity: 100 }];
+      const tr = applyNoteEffects([{ slug: 'hdTranspose', params: { octave: 1, semitone: 2 } }], noteIn, { bpm: 120 });
+      eq(tr.map((n) => n.midi), [74, 78], 'Transpose shifts by octaves + semitones');
+      eq(applyNoteEffects([{ slug: 'hdTranspose', params: { octave: 1, semitone: 0 }, bypass: true }], noteIn, { bpm: 120 }).map((n) => n.midi), [60, 64], 'bypassed note effects pass notes through');
+      eq(applyNoteEffects([{ slug: 'hdTranspose', params: { octave: 10, semitone: 12 } }], [{ midi: 120, start: 0, duration: 0.1, velocity: 90 }], { bpm: 120 }).length, 0, 'Transpose drops out-of-range notes');
+      eq(applyNoteEffects([{ slug: 'hdScale', params: { key: 'C', scale: 'major-pentatonic', snap: true } }], [{ midi: 66, start: 0, duration: 0.2, velocity: 90 }], { bpm: 120 }).map((n) => n.midi), [67], 'Scale snaps to the selected scale');
+      const rzA = applyNoteEffects([{ slug: 'hdRandomizer', params: { pitch: 3, velocity: 10, pan: 10, gate: 100, time: 10, shift: 25 } }], noteIn, { bpm: 120, clipDur: 2 });
+      const rzB = applyNoteEffects([{ slug: 'hdRandomizer', params: { pitch: 3, velocity: 10, pan: 10, gate: 100, time: 10, shift: 25 } }], noteIn, { bpm: 120, clipDur: 2 });
+      eq(rzA, rzB, 'Randomizer is deterministic for the same notes');
+      ok('Randomizer stays within its pitch range', rzA.length === 2 && rzA.every((n, i) => Math.abs(n.midi - noteIn[i].midi) <= 3 && n.velocity >= 1 && n.velocity <= 127));
+      eq(applyNoteEffects([{ slug: 'hdRandomizer', params: { gate: 0 } }], noteIn, { bpm: 120 }).length, 0, 'Randomizer Gate 0 drops all notes');
+      const echoIn = [{ midi: 60, start: 0, duration: 0.2, velocity: 100 }];
+      const echoOut = applyNoteEffects([{ slug: 'hdNoteEcho', params: { repetitions: 2, sync: false, delay: 0.5 } }], echoIn, { bpm: 120, clipDur: 4 });
+      eq(echoOut.length, 3, 'Note Echo adds two repeats per input note');
+      eq(echoOut.map((n) => n.start), [0, 0.25, 0.5], 'Note Echo free delay is in beats at track tempo');
+      eq(applyNoteEffects([{ slug: 'hdNoteEcho', params: { repetitions: 2, sync: false, delay: 0.5 } }], echoIn, { bpm: 120, clipDur: 0.4 }).length, 2, 'Note Echo is trimmed at clip end');
+      const chord = [{ midi: 60, start: 0, duration: 1, velocity: 100 }, { midi: 64, start: 0, duration: 1, velocity: 100 }, { midi: 67, start: 0, duration: 1, velocity: 100 }];
+      const arpOut = applyNoteEffects([{ slug: 'hdArpeggiator', params: { sync: true, rate: '1/8', arp1: 'up', range1: '2oct', gate1: 50, enable1: true, repeats1: 'inf', arp2: 'as-played', enable2: false } }], chord, { bpm: 120, clipDur: 4 });
+      eq(arpOut.map((n) => n.midi), [60, 64, 67, 72], 'Arpeggiator steps through held chord notes once each');
+      ok('Arpeggiator steps in time and respects gate', arpOut.map((n) => n.start).join(',') === '0,0.25,0.5,0.75' && arpOut.every((n) => Math.abs(n.duration - 0.125) < 1e-6));
+
+      // Pure parameter encoders (human units -> kernel arrays)
+      const HD_LENGTHS = {
+        hdEqualizer: 24, hdGraphicEq: 8, hdTunedEq: 10, hdFilter: 4, hdLeveller: 3, hdCompressor: 9,
+        hdDistortion: 6, hdLimiterLegacy: 3, hdLimiter: 4, hdAutoduckLegacy: 3, hdAutoduck: 7,
+        hdTremolo: 11, hdChorus: 4, hdPhaser: 9, hdStereoizer: 5, hdSpacer: 7, hdGate: 8, hdTapeDelay: 4,
+        hdFlanger: 11, hdWowFlutter: 9, hdTranceDelay: 6, hdReverbLegacy: 15, hdReverb: 15, hdReverb2: 18,
+        hdMultiFx: 6, hdMultibandCompressor: 31, hdCombFilter: 12, hdWaveshaper: 21, hdTapeStop: 8,
+        hdSpreader: 5, hdDeEsser: 6, hdDenoise: 4, hdDynamicEq: 31, hdHalfTime: 6, hdModulator: 11,
+        hdPitcher: 23, hdPitcher2: 27, hdLemonReverb: 18, hdLemonLimiter: 20,
+      };
+      eq(Object.keys(HD_LENGTHS).sort(), [...HD_WORKLET_KINDS].sort(), 'test table covers every kernel');
+      for (const slug of HD_WORKLET_KINDS) {
+        const def = HD_PARAM_BUILDERS[slug]({});
+        eq(def.length, HD_LENGTHS[slug], `${slug} encoder length`);
+        ok(`${slug} defaults are finite numbers`, def.every((v) => typeof v === 'number' && Number.isFinite(v)));
+        const wild = {};
+        for (const d of HONEYDEW_EFFECTS[slug].params) {
+          if (d.kind === 'float') wild[d.slug] = d.slug.length % 2 ? 1e9 : -1e9;
+          else if (d.kind === 'enum') wild[d.slug] = d.choices[d.choices.length - 1][0];
+          else wild[d.slug] = !d.def;
+        }
+        const wildArr = HD_PARAM_BUILDERS[slug](wild);
+        ok(`${slug} wild params encode finite`, wildArr.length === HD_LENGTHS[slug] && wildArr.every((v) => typeof v === 'number' && Number.isFinite(v)));
+      }
+      eq(HD_PARAM_BUILDERS.hdFilter({ frequency: 1000, resonance: 100, kind: 'hp', slope: '96' }), [1000, 2.8, 2, 4], 'Filter encoder maps resonance, kind and pass count');
+      eq(HD_PARAM_BUILDERS.hdGraphicEq({ band80: 3, band160: -2, band375: 0, band750: 0, band1500: 0, band3000: 0, band6000: 0, band12000: -6 }), [3, -2, 0, 0, 0, 0, 0, -6], 'Graphic EQ passes band dB values');
+      eq(HD_PARAM_BUILDERS.hdTunedEq({ tuningKey: 'E', bandwidth: 10.1, band65: 1, band130: 0, band261: 0, band523: 0, band1000: 0, band2100: 0, band4200: 0, band8400: -1 }).slice(0, 2), [4, 1], 'Tuned EQ maps key index and bandwidth');
+      const mbc = HD_PARAM_BUILDERS.hdMultibandCompressor({ solo: true, mode: 'safe', lowState: 'mute', highState: 'bps' });
+      eq([mbc.length, mbc[4], mbc[6 + 2 * 7 + 6], mbc[6 + 0 * 7 + 6], mbc[30]], [31, 1, 0.5, 1, 1], 'Multiband Compressor maps solo, states and safe mode');
+      eq(HD_PARAM_BUILDERS.hdCombFilter({ mode: 'audioPitch', pitch: 2500, snap: true }).length, 12, 'Comb Filter encoder omits optional MIDI note slot');
+
+      // Live worklet kernels: load the combined source with stubbed AudioWorklet globals
+      class WorkletStub { constructor() { this.port = { onmessage: null, postMessage() {} }; } }
+      const registered = {};
+      const buildModule = new Function('AudioWorkletProcessor', 'registerProcessor', 'sampleRate', `${HD_WORKLET_SRC}\nreturn { HDFxProcessor, HD_LIB };`);
+      const { HDFxProcessor, HD_LIB } = buildModule(WorkletStub, (name, cls) => { registered[name] = cls; }, 48000);
+      eq(Object.keys(registered), ['hd-fx'], 'hd-fx processor registers');
+      eq(Object.keys(HD_LIB).sort(), [...HD_WORKLET_KINDS].sort(), 'every worklet kind has a kernel');
+      const blocks = [];
+      for (let b = 0; b < 24; b++) {
+        const L = new Float32Array(128), R = new Float32Array(128);
+        for (let i = 0; i < 128; i++) {
+          const t = (b * 128 + i) / 48000;
+          L[i] = 0.4 * Math.sin(2 * Math.PI * 220 * t) + 0.1 * Math.sin(2 * Math.PI * 880 * t);
+          R[i] = 0.4 * Math.sin(2 * Math.PI * 330 * t + 0.5);
+        }
+        blocks.push([L, R]);
+      }
+      const mkProc = (kind, arr) => new HDFxProcessor({ processorOptions: { kind, params: arr, bpm: 120 } });
+      const runBlock = (proc, block, zero = false) => {
+        const OL = new Float32Array(128), OR = new Float32Array(128);
+        proc.process(zero ? [[]] : [block], [[OL, OR]]);
+        for (let i = 0; i < 128; i++) if (!Number.isFinite(OL[i]) || !Number.isFinite(OR[i])) return null;
+        return [OL, OR];
+      };
+      let allFinite = true, allSounded = true, allExtremeFinite = true;
+      for (const slug of HD_WORKLET_KINDS) {
+        const proc = mkProc(slug, HD_PARAM_BUILDERS[slug]({}));
+        let peak = 0;
+        for (const blk of blocks) {
+          const out = runBlock(proc, blk);
+          if (!out) { allFinite = false; break; }
+          for (let i = 0; i < 128; i++) peak = Math.max(peak, Math.abs(out[0][i]), Math.abs(out[1][i]));
+        }
+        if (!runBlock(proc, null, true)) allFinite = false;
+        if (peak < 1e-7) allSounded = false;
+        const base = normalizeHdParams(slug, {});
+        const extremes = [];
+        const mn = { ...base }, mx = { ...base };
+        for (const d of HONEYDEW_EFFECTS[slug].params) {
+          if (d.kind === 'float') { mn[d.slug] = d.min; mx[d.slug] = d.max; }
+          else if (d.kind === 'enum') { for (const c of d.choices) extremes.push({ ...base, [d.slug]: c[0] }); }
+          else if (d.kind === 'bool') extremes.push({ ...base, [d.slug]: false }, { ...base, [d.slug]: true });
+        }
+        extremes.push(mn, mx);
+        for (const cfg of extremes) {
+          const p = mkProc(slug, HD_PARAM_BUILDERS[slug](cfg));
+          for (let b = 0; b < 2; b++) if (!runBlock(p, blocks[b])) { allExtremeFinite = false; break; }
+        }
+      }
+      ok('all 39 Honeydew kernels process audio with finite output', allFinite);
+      ok('every Honeydew kernel produces audible output at defaults', allSounded);
+      ok('all Honeydew kernels stay finite at parameter extremes and enum values', allExtremeFinite);
+
+      // Live updates, mono output and disposal
+      const live = mkProc('hdFilter', HD_PARAM_BUILDERS.hdFilter({ frequency: 12000, resonance: 100, kind: 'hp', slope: '96' }));
+      live.port.onmessage({ data: { type: 'params', params: HD_PARAM_BUILDERS.hdFilter({ frequency: 200, resonance: 0, kind: 'lp', slope: '24' }) } });
+      live.port.onmessage({ data: { type: 'bpm', bpm: 60 } });
+      ok('live parameter and tempo updates stay finite', runBlock(live, blocks[0]) !== null);
+      const mono = new Float32Array(128);
+      mkProc('hdReverb', HD_PARAM_BUILDERS.hdReverb({})).process([blocks[0]], [[mono]]);
+      ok('mono output path stays finite', Array.prototype.every.call(mono, (v) => Number.isFinite(v)));
+      const dead = mkProc('hdTapeDelay', HD_PARAM_BUILDERS.hdTapeDelay({}));
+      dead.port.onmessage({ data: { type: 'dispose' } });
+      eq(dead.process([blocks[0]], [[new Float32Array(128), new Float32Array(128)]]), false, 'disposed processor returns false');
+    }
 
     // save a full studio doc with normalized effects, read it back
     const doc = normalizeDoc({

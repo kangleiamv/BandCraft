@@ -7,6 +7,7 @@ import { createAutoPitchChain } from './autopitch.js';
 import { paramDef } from './effectsModel.js';
 import { getInstrument } from './instrumentsCatalog.js';
 import { scheduleInstrumentNote } from './instruments.js';
+import { applyNoteEffects } from './noteEffects.js';
 import { getTunedClipBuffer } from './vocalTune.js';
 import { pitchShiftChannels, timeStretchChannels, resampleChannels } from './audioTools.js';
 import {
@@ -605,7 +606,11 @@ export async function renderMix(tracks, clips, opts = {}) {
     const controls = track.instrument?.controls || ins.controls;
     const clipStart = Math.max(0, Number(clip.start) || 0);
     const clipDur = Math.max(0.02, Number(clip.duration) || 0);
-    const notes = clip.notes
+    const clipBpm = bpmAtTime(tempoDoc, clipStart) || bpmN;
+    // Honeydew note effects (Transpose, Scale, Randomizer, Note Echo, Arpeggiator)
+    // rewrite the clip's note list before the instrument scheduler renders it.
+    const transformed = applyNoteEffects(track.effects, clip.notes, { bpm: clipBpm, clipDur });
+    const notes = transformed
       .filter((n) => n && Number.isFinite(Number(n.midi)) && (Number(n.start) || 0) < clipDur - 0.001)
       .slice()
       .sort((a, b) => (Number(a.start) || 0) - (Number(b.start) || 0));
