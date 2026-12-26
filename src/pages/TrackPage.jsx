@@ -14,6 +14,7 @@ import { usePlayer } from '../context/PlayerContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import { copyToClipboard, formatCount, formatDate, formatDuration, timeAgo } from '../utils.js';
 import usePageTitle from '../hooks/usePageTitle.js';
+import { SongtreeThread } from '../studio/SongtreeModal.jsx';
 
 export default function TrackPage() {
   const { id } = useParams();
@@ -33,6 +34,7 @@ export default function TrackPage() {
   const [followBusy, setFollowBusy] = useState(false);
   const [forkBusy, setForkBusy] = useState(false);
   const [comments, setComments] = useState([]);
+  const [treeCount, setTreeCount] = useState(null);
   const commentInputRef = useRef(null);
 
   const load = useCallback(async () => {
@@ -318,6 +320,23 @@ export default function TrackPage() {
           </div>
         </aside>
       </div>
+
+      {track && (
+        <section className="track-songtree card" id="songtree" aria-label="Songtree">
+          <div className="track-comments-head">
+            <h2><GitBranch size={19} /> Songtree <span>{treeCount ?? 0}</span></h2>
+            <span className="track-comments-hint">Branch off this track — reply, add notes or attach a remix idea. Each branch is its own thread.</span>
+          </div>
+          <SongtreeThread
+            trackId={track.id}
+            user={user}
+            trackOwnerId={track.userId}
+            trackAudioUrl={track.audioUrl}
+            loginHref={`/login?next=${encodeURIComponent(location.pathname)}`}
+            onCountChange={setTreeCount}
+          />
+        </section>
+      )}
 
       {related.length > 0 && (
         <section className="track-related">

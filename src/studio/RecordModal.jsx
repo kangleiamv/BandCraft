@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, Loader2, Mic2, MicOff, Square, Trash2 } from 'lucide-react';
+import { AlertCircle, Headphones, Loader2, Mic2, MicOff, RefreshCw, SlidersHorizontal, Square, Trash2 } from 'lucide-react';
 import Modal from '../components/Modal.jsx';
 import { formatDuration } from '../utils.js';
 import { decodeBlob, getAudioContext } from './audio.js';
@@ -18,11 +18,18 @@ function clockLabel(sec) {
  * Real microphone recording with MediaRecorder. The captured blob is decoded to an
  * AudioBuffer and handed back to Studio, which uploads it as a clip asset.
  */
-export default function RecordModal({ open, onClose, onRecorded, startAt = 0, targetLabel = '', autoPitch = null }) {
-  const [phase, setPhase] = useState('idle'); // idle | starting | recording | processing
+export default function RecordModal({
+  open, onClose, onRecorded, startAt = 0, targetLabel = '', autoPitch = null,
+  settings = {}, onUpdateSettings, bpm = 92, beatsPerBar = 4,
+}) {
+  const [phase, setPhase] = useState('idle'); // idle | starting | waiting | recording | processing
   const [error, setError] = useState('');
   const [elapsed, setElapsed] = useState(0);
   const [levels, setLevels] = useState(() => new Array(METER_BARS).fill(0));
+  const [devices, setDevices] = useState([]);
+  const [waitRemain, setWaitRemain] = useState(0);
+  const [waitLabel, setWaitLabel] = useState('');
+  const [showOpts, setShowOpts] = useState(false);
 
   const phaseRef = useRef('idle');
   const openRef = useRef(open);
@@ -40,10 +47,31 @@ export default function RecordModal({ open, onClose, onRecorded, startAt = 0, ta
   const startAtRef = useRef(startAt);
   const onRecordedRef = useRef(onRecorded);
   const onCloseRef = useRef(onClose);
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const waitTimerRef = useRef(0);
+  const waitTickRef = useRef(0);
+  const maxSecRef = useRef(MAX_REC_SECONDS);
 
   useEffect(() => { openRef.current = open; }, [open]);
   useEffect(() => { startAtRef.current = startAt; }, [startAt]);
   useEffect(() => { onRecordedRef.current = onRecorded; onCloseRef.current = onClose; });
+
+  const refreshDevices = useCallback(async () => {
+    if (!navigator.mediaDevices?.enumerateDevices) { setDevices([]); return; }
+    try {
+      const all = await navigator.mediaDevices.enumerateDevices();
+      if (aliveRef.current) setDevices(all.filter((d) => d.kind === 'audioinput'));
+    } catch { if (aliveRef.current) setDevices([]); }
+  }, []);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    refreshDevices();
+    const md = navigator.mediaDevices;
+    if (md?.addEventListener) { md.addEventListener('devicechange', refreshDevices); return () => md.removeEventListener('devicechange', refreshDevices); }
+    return undefined;
+  }, [open, refreshDevices]);
 
   const setPhaseSafe = useCallback((p) => {
     phaseRef.current = p;
@@ -53,6 +81,10 @@ export default function RecordModal({ open, onClose, onRecorded, startAt = 0, ta
   const stopMedia = useCallback(() => {
     clearInterval(timerRef.current); timerRef.current = 0;
     clearInterval(meterRef.current); meterRef.current = 0;
+    clearTimeout(waitTimerRef.current); waitTimerRef.current = 0;
+    clearInterval(waitTickRef.current); waitTickRef.current = 0;
+    if (aliveRef.current) { setWaitRemain(0); setWaitLabel(''); }
+    maxSecRef.current = MAX_REC_SECONDS;
     const rec = recorderRef.current;
     if (rec) {
       rec.ondataavailable = null;
@@ -120,13 +152,33 @@ export default function RecordModal({ open, onClose, onRecorded, startAt = 0, ta
       return;
     }
 
+    const cfg = { ...(settingsRef.current || {}) };
+    const baseStart = startAtRef.current;
+    let effStart = baseStart;
+    if (cfg.punchIn && Number.isFinite(Number(cfg.punchInTime)) && Number(cfg.punchInTime) > effStart) effStart = Number(cfg.punchInTime);
+    if (cfg.punchOut && Number.isFinite(Number(cfg.punchOutTime)) && Number(cfg.punchOutTime) <= effStart) {
+      setError('Punch-out is at or before the punch-in / playhead — move the punch-out time later in Settings.');
+      return;
+    }
+    let maxSec = MAX_REC_SECONDS;
+    if (cfg.punchOut && Number.isFinite(Number(cfg.punchOutTime))) maxSec = Math.max(0.2, Math.min(MAX_REC_SECONDS, Number(cfg.punchOutTime) - effStart));
+    maxSecRef.current = maxSec;
+
     setPhaseSafe('starting');
     let stream;
+    const deviceId = cfg.inputDevice || '';
+    const audioConstraints = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+    if (deviceId) audioConstraints.deviceId = { exact: deviceId };
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        video: false,
-      });
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints, video: false });
+      } catch (firstErr) {
+        if (!deviceId || !['OverconstrainedError', 'NotFoundError', 'DevicesNotFoundError'].includes(firstErr?.name)) throw firstErr;
+        const fallback = { ...audioConstraints };
+        delete fallback.deviceId;
+        stream = await navigator.mediaDevices.getUserMedia({ audio: fallback, video: false });
+        if (aliveRef.current) setError('The selected input device was not available — using the system default microphone.');
+      }
     } catch (err) {
       if (!aliveRef.current) return;
       setPhaseSafe('idle');
@@ -226,6 +278,11 @@ export default function RecordModal({ open, onClose, onRecorded, startAt = 0, ta
       sourceNodeRef.current = source;
       analyserRef.current = analyser;
 
+      // Direct input monitoring (when AutoPitch isn't already providing a monitor path).
+      if (cfg.monitoring && !(autoPitch && autoPitch.enabled)) {
+        try { source.connect(actx.destination); } catch { /* monitoring optional */ }
+      }
+
       // AutoPitch monitor path: mic → AutoPitch DSP → speakers (headphones recommended).
       // The recorded MediaRecorder stream stays raw; the effect is applied on the track / mix.
       if (autoPitch && autoPitch.enabled) {
@@ -259,31 +316,67 @@ export default function RecordModal({ open, onClose, onRecorded, startAt = 0, ta
       }, 85);
     } catch { /* meter is a nice-to-have */ }
 
-    startedAtRef.current = Date.now();
-    try {
-      rec.start(120);
-    } catch {
-      try { rec.start(); } catch {
-        discardRef.current = true;
-        stopMedia();
-        setPhaseSafe('idle');
-        setError('Could not start the recorder on this device.');
-        return;
-      }
-    }
-    setPhaseSafe('recording');
-    timerRef.current = setInterval(() => {
-      const sec = (Date.now() - startedAtRef.current) / 1000;
-      if (aliveRef.current) setElapsed(sec);
-      if (sec >= MAX_REC_SECONDS) {
-        const r = recorderRef.current;
-        if (r && r.state !== 'inactive' && phaseRef.current === 'recording') {
-          phaseRef.current = 'processing';
-          setPhaseSafe('processing');
-          try { r.stop(); } catch { /* noop */ }
+    const countInBars = cfg.countIn ? Math.max(1, Math.round(Number(cfg.countInBars) || 1)) : 0;
+    const countInMs = countInBars * Math.max(1, beatsPerBar) * (60 / Math.max(40, Number(bpm) || 92)) * 1000;
+    const punchWaitMs = Math.max(0, (effStart - baseStart) * 1000);
+    const delayMs = countInMs + punchWaitMs;
+    startAtRef.current = effStart;
+
+    const beginRecorder = () => {
+      if (!aliveRef.current || !openRef.current || recorderRef.current !== rec || discardRef.current) return;
+      startedAtRef.current = Date.now();
+      try {
+        rec.start(120);
+      } catch {
+        try { rec.start(); } catch {
+          discardRef.current = true;
+          stopMedia();
+          setPhaseSafe('idle');
+          setError('Could not start the recorder on this device.');
+          return;
         }
       }
-    }, 100);
+      setPhaseSafe('recording');
+      timerRef.current = setInterval(() => {
+        const sec = (Date.now() - startedAtRef.current) / 1000;
+        if (aliveRef.current) setElapsed(sec);
+        if (sec >= maxSecRef.current) {
+          const r = recorderRef.current;
+          if (r && r.state !== 'inactive' && phaseRef.current === 'recording') {
+            phaseRef.current = 'processing';
+            setPhaseSafe('processing');
+            try { r.stop(); } catch { /* noop */ }
+          }
+        }
+      }, 100);
+    };
+
+    if (delayMs > 0.02) {
+      const label = countInMs > 0 && punchWaitMs <= 0
+        ? `Count-in · ${countInBars} bar${countInBars === 1 ? '' : 's'}`
+        : punchWaitMs > 0
+          ? `Punch-in at ${clockLabel(effStart).slice(0, 5)}`
+          : 'Count-in';
+      setWaitLabel(label);
+      const waitStart = Date.now();
+      const waitEnd = waitStart + delayMs;
+      setWaitRemain(delayMs / 1000);
+      setPhaseSafe('waiting');
+      waitTickRef.current = setInterval(() => {
+        if (!aliveRef.current) return;
+        const remain = Math.max(0, (waitEnd - Date.now()) / 1000);
+        setWaitRemain(remain);
+        if (remain <= 0) { clearInterval(waitTickRef.current); waitTickRef.current = 0; }
+      }, 100);
+      waitTimerRef.current = window.setTimeout(() => {
+        waitTimerRef.current = 0;
+        clearInterval(waitTickRef.current); waitTickRef.current = 0;
+        if (aliveRef.current) { setWaitRemain(0); setWaitLabel(''); }
+        beginRecorder();
+      }, delayMs);
+      return;
+    }
+    beginRecorder();
   };
 
   const stopRecording = () => {
@@ -308,20 +401,33 @@ export default function RecordModal({ open, onClose, onRecorded, startAt = 0, ta
   const processing = phase === 'processing';
   const recording = phase === 'recording';
   const starting = phase === 'starting';
+  const waiting = phase === 'waiting';
+  const busyRec = recording || processing || starting || waiting;
+  const s = settings || {};
+  const punchOutActive = s.punchOut && Number.isFinite(Number(s.punchOutTime));
+  const punchInActive = s.punchIn && Number.isFinite(Number(s.punchInTime));
+  const fmtOptTime = (v) => {
+    const t = Math.max(0, Number(v) || 0);
+    return `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+  };
 
   const footer = (
     <div className="rec-foot">
       <div className="rec-foot-note">
-        {recording ? (
-          <span className="rec-live"><span className="rec-dot" /> Recording — takes up to 3 minutes, placed at {clockLabel(startAt).slice(0, 5)}{autoPitch?.enabled ? ' · AutoPitch monitor on (use headphones)' : ''}</span>
+        {waiting ? (
+          <span className="rec-live is-wait"><span className="rec-dot" /> {waitLabel} · starting in {waitRemain.toFixed(1)}s</span>
+        ) : recording ? (
+          <span className="rec-live"><span className="rec-dot" /> Recording — placed at {clockLabel(startAt).slice(0, 5)}{punchOutActive ? ` · stops at ${fmtOptTime(s.punchOutTime)}` : ''}{autoPitch?.enabled ? ' · AutoPitch monitor on (use headphones)' : s.monitoring ? ' · monitoring on (use headphones)' : ''}</span>
         ) : processing ? (
           <span><Loader2 size={14} className="spin" /> Processing the take…</span>
         ) : (
-          <span><Mic2 size={14} /> Up to 3 minutes · lands at {clockLabel(startAt).slice(0, 5)}{targetLabel ? ` on ${targetLabel}` : ' on a new track'}</span>
+          <span><Mic2 size={14} /> Lands at {clockLabel(punchInActive ? Math.max(startAt, Number(s.punchInTime) || 0) : startAt).slice(0, 5)}{targetLabel ? ` on ${targetLabel}` : ' on a new track'}{s.countIn ? ' · count-in on' : ''}{s.monitoring ? ' · monitoring on' : ''}</span>
         )}
       </div>
       <div className="rec-foot-actions">
-        {!recording && !processing && (
+        {waiting ? (
+          <button type="button" className="btn btn-outline-dark" onClick={discard}><Trash2 size={15} /> Cancel count-in</button>
+        ) : !recording && !processing && (
           <button type="button" className="btn btn-outline-dark" onClick={discard}>
             <Trash2 size={15} /> Cancel
           </button>
@@ -333,6 +439,8 @@ export default function RecordModal({ open, onClose, onRecorded, startAt = 0, ta
           </>
         ) : processing ? (
           <button type="button" className="btn btn-outline-dark" disabled><Loader2 size={15} className="spin" /> Processing…</button>
+        ) : waiting ? (
+          <button type="button" className="btn btn-red" disabled><Loader2 size={15} className="spin" /> {waitLabel} {waitRemain.toFixed(1)}s</button>
         ) : (
           <button type="button" className="btn btn-red" onClick={startRecording} disabled={starting}>
             {starting ? <Loader2 size={16} className="spin" /> : <Mic2 size={17} />}
@@ -354,34 +462,96 @@ export default function RecordModal({ open, onClose, onRecorded, startAt = 0, ta
       className="record-modal"
       footer={footer}
     >
-      <div className={`rec-body ${recording ? 'is-recording' : ''}`}>
+      <div className={`rec-body ${recording ? 'is-recording' : ''} ${waiting ? 'is-waiting' : ''}`}>
         {error && (
           <div className="rec-error" role="alert"><AlertCircle size={17} /><span>{error}</span></div>
         )}
 
         <div className="rec-stage">
-          <div className={`rec-mic-ring ${recording ? 'live' : ''}`}>
+          <div className={`rec-mic-ring ${recording ? 'live' : waiting ? 'wait' : ''}`}>
             {recording ? <Mic2 size={34} /> : error ? <MicOff size={34} /> : <Mic2 size={34} />}
           </div>
           <div className="rec-timer" aria-live="off">{clockLabel(recording ? elapsed : processing ? elapsed : 0)}</div>
           <div className="rec-status">
-            {recording ? 'Listening…' : processing ? 'Decoding your audio…' : starting ? 'Waiting for permission…' : error ? 'Microphone unavailable' : 'Ready when you are'}
+            {recording ? 'Listening…' : waiting ? `${waitLabel} — recording starts in ${waitRemain.toFixed(1)}s` : processing ? 'Decoding your audio…' : starting ? 'Waiting for permission…' : error ? 'Microphone unavailable' : 'Ready when you are'}
           </div>
         </div>
 
         <div className="rec-meter" aria-hidden="true">
           {levels.map((lv, i) => {
-            const h = recording ? 10 + lv * 90 : 8;
+            const active = recording || waiting;
+            const h = active ? 10 + lv * 90 : 8;
             return (
               <span
                 key={i}
-                style={{ height: `${h}%`, opacity: recording ? 0.45 + lv * 0.55 : 0.28 }}
-                className={recording && lv > 0.12 ? 'on' : ''}
+                style={{ height: `${h}%`, opacity: active ? 0.45 + lv * 0.55 : 0.28 }}
+                className={active && lv > 0.12 ? 'on' : ''}
               />
             );
           })}
         </div>
         <div className="rec-meter-scale" aria-hidden="true"><span>quiet</span><span>input level</span><span>loud</span></div>
+
+        <div className="rec-opts">
+          <button
+            type="button"
+            className={`rec-opts-toggle ${showOpts ? 'is-open' : ''}`}
+            onClick={() => setShowOpts((v) => !v)}
+            aria-expanded={showOpts}
+            disabled={busyRec}
+          >
+            <SlidersHorizontal size={13} /> Input, monitoring &amp; punch {s.monitoring ? '· monitor on' : ''}{s.countIn ? ' · count-in' : ''}{punchInActive || punchOutActive ? ` · punch ${punchInActive ? fmtOptTime(s.punchInTime) : '0:00'}–${punchOutActive ? fmtOptTime(s.punchOutTime) : 'end'}` : ''}
+          </button>
+          {showOpts && (
+            <div className="rec-opts-grid">
+              <label className="rec-opt-field">
+                <span>Input device</span>
+                <span className="rec-opt-device">
+                  <select value={s.inputDevice || ''} onChange={(e) => onUpdateSettings?.({ inputDevice: e.target.value })} disabled={busyRec} aria-label="Recording input device">
+                    <option value="">System default microphone</option>
+                    {devices.map((d, i) => <option key={d.deviceId || i} value={d.deviceId}>{d.label || `Microphone ${i + 1}`}</option>)}
+                    {s.inputDevice && !devices.some((d) => d.deviceId === s.inputDevice) && <option value={s.inputDevice}>Saved input (not connected)</option>}
+                  </select>
+                  <button type="button" className="rec-opt-refresh" onClick={refreshDevices} disabled={busyRec} aria-label="Refresh input devices" title="Refresh input devices"><RefreshCw size={12} /></button>
+                </span>
+                {devices.length === 0 && <small>Device names appear after mic permission is granted.</small>}
+              </label>
+              <div className="rec-opt-checks">
+                <label className="rec-opt-check">
+                  <input type="checkbox" checked={Boolean(s.monitoring)} onChange={(e) => onUpdateSettings?.({ monitoring: e.target.checked })} disabled={busyRec} />
+                  <span><Headphones size={12} /> Input monitoring</span>
+                </label>
+                <label className="rec-opt-check">
+                  <input type="checkbox" checked={Boolean(s.countIn)} onChange={(e) => onUpdateSettings?.({ countIn: e.target.checked })} disabled={busyRec} />
+                  <span>Count-in {s.countInBars && s.countInBars > 1 ? `(${s.countInBars} bars)` : '(1 bar)'}</span>
+                </label>
+                <label className="rec-opt-check">
+                  <input type="checkbox" checked={Boolean(s.punchIn)} onChange={(e) => onUpdateSettings?.({ punchIn: e.target.checked })} disabled={busyRec} />
+                  <span>Punch in</span>
+                  {s.punchIn && (
+                    <input
+                      type="number" min="0" step="0.1" className="rec-opt-time" value={s.punchInTime ?? 0}
+                      onChange={(e) => { const v = Math.max(0, Number(e.target.value) || 0); onUpdateSettings?.({ punchInTime: Math.round(v * 100) / 100 }); }}
+                      disabled={busyRec} aria-label="Punch-in time in seconds"
+                    />
+                  )}
+                </label>
+                <label className="rec-opt-check">
+                  <input type="checkbox" checked={Boolean(s.punchOut)} onChange={(e) => onUpdateSettings?.({ punchOut: e.target.checked })} disabled={busyRec} />
+                  <span>Punch out</span>
+                  {s.punchOut && (
+                    <input
+                      type="number" min="0" step="0.1" className="rec-opt-time" value={s.punchOutTime ?? 0}
+                      onChange={(e) => { const v = Math.max(0, Number(e.target.value) || 0); onUpdateSettings?.({ punchOutTime: Math.round(v * 100) / 100 }); }}
+                      disabled={busyRec} aria-label="Punch-out time in seconds"
+                    />
+                  )}
+                </label>
+              </div>
+              <p className="rec-opt-hint">Count-in plays one bar before the take (at {Math.round(bpm)} BPM). Punch-in moves the take start to the punch-in time; punch-out stops recording automatically. Monitoring plays the mic through your speakers — wear headphones to avoid feedback.</p>
+            </div>
+          )}
+        </div>
 
         <ul className="rec-tips">
           <li>Find a quiet spot and keep the mic a hand-width from your mouth or instrument.</li>

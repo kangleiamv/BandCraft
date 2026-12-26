@@ -10,7 +10,7 @@ pnpm build        # bundles the React app into dist/
 pnpm start        # serves the app + API on http://localhost:8788
 ```
 
-Open http://localhost:8788, press **Sign up free** and create an account. Everything (users, sessions, projects, uploads, posts) is stored on disk under `server/data/`, which is created on first run.
+Open http://localhost:8788, press **Sign up free** and create an account. Everything (users, sessions, projects, uploads, SoundFonts, posts, Songtree branches) is stored on disk under `server/data/`, which is created on first run.
 
 For development with hot reload:
 
@@ -32,40 +32,69 @@ Requirements: Node 26 + pnpm (uses the built-in `node:sqlite` module; no native 
 | Variable      | Default            | Purpose                                            |
 | ------------- | ------------------ | -------------------------------------------------- |
 | `PORT`        | `8788`             | HTTP port for `server/index.js`                    |
-| `BL_DATA_DIR` | `server/data`      | Where SQLite + uploaded audio/images are written   |
+| `BL_DATA_DIR` | `server/data`      | Where SQLite + uploaded audio, images and SoundFonts are written |
 
 ## What is real
 
 - **Accounts** — signup, login, logout, 30-day HTTP-only session cookie, scrypt-hashed passwords, profile editing (name, bio, location, avatar color, uploaded avatar image).
-- **Studio** (`/studio`) — multitrack timeline with audio and virtual-instrument tracks: add/rename/mute/solo/delete track, per-track volume, clip drag, right-edge trim, split, duplicate, delete, undo/redo history, keyboard shortcuts, autosave and `Ctrl/Cmd+S`, real `.wav` import (drag-drop, file picker, or demo-free "Import audio" button), real microphone recording when the browser grants mic access, per-track effects chains (see below), and mixdown to a real 16-bit WAV download. Every **Add track** control (toolbar Track, timeline + Track, Add track row) opens a BandLab-style chooser — **Record a take, Import audio, Virtual Instruments, Beat Maker** or **Empty audio track**. The timeline fills the whole workspace on desktop and mobile (no side Inspector): a **track tools bar** above the timeline keeps **Effects** and **Auto-tune** (AutoPitch) one tap away for the selected track (plus Instruments on instrument tracks), and selecting a clip shows a floating action bar with **MIDI Editor** (MIDI clips) or **Tune** (audio clips), **Split**, **Duplicate** and **Delete**.
+- **Studio shell** (`/studio`) — mobile-first full-screen studio with a header, transport, a horizontally scrollable toolbar, a **More tools** menu (Mixer, Tempo & Meter, Loop Browser, Live Performance, Analyzer & Tuner, Songtree, Export hub, Audio Settings, language picker) and an `Add track` chooser (**Record a take, Import audio, Virtual Instruments, Beat Maker, Empty audio track**). Project state is stored in the project `data` JSON, autosaved to SQLite, guarded by 1,000-step undo/redo history per project, and exported as real files.
+- **Multitrack timeline** — up to **128 tracks**, **1,200 clips**, **4,096 MIDI notes per clip**, real audio and instrument lanes, clip drag, edge trim, split, duplicate, delete, snap-to-grid, zoom (7 levels), ruler scrubbing, per-clip waveform peaks/roll preview, drop audio files anywhere, keyboard shortcuts and `Ctrl/Cmd+S`.
+- **Clip Tools** — select any audio or MIDI clip and open **Clip Tools** from the floating clip bar:
+  - **Level** — clip gain `0–4×` (`−∞…+12 dB`) and **Normalize audio** to a −1 dBFS peak (raises gain or re-encodes very quiet audio and uploads the normalized WAV).
+  - **Time & pitch** — **Time Stretch** (`0.25×–4×`, pitch preserved, clip resizes on the timeline) and **Pitch Shift** (`±24 st`) rendered in the transport and mixdown.
+  - **Tempo** — **Follow project tempo** with an original BPM: clips stretch in real time whenever the base tempo or a tempo-map point changes.
+  - **Auto Split** — onset detection slices a clip into separate clips at detected transients (one undo step).
+- **Tempo, meter & transport** — **Tempo & Meter** dialog with base BPM (`40–240`), preset and custom time signatures (2/4, 3/4, 4/4, 5/4, 6/8, 7/8, 9/8, 12/8, 2/2, 3/8 and custom), and up to **64 tempo-map points** that are instant or **gradual ramps**. The transport, ruler, metronome click, Space-bar count and loop/project end all use the tempo map. **Audio Settings** persist **metronome** (audible click with accented beat 1), **count-in**, **loop playback**, **punch in/out** times, **input monitoring**, input/output device preferences, export defaults and language; a **Punch** toolbar button, count-in and monitoring are wired into the Record dialog.
+- **Mixer, routing, automation & real-time effects control** —
+  - **Channel strips** per track: volume (up to 120%), pan, mute/solo, **group** assignment, **output routing** (Master or any bus), **aux sends** to buses, and the track's effect count.
+  - **Up to 32 groups** (rename, mute, delete) and **up to 24 aux buses** (rename, mute/solo, pan, volume, own effect chain, delete). Buses and master carry their own effect chains.
+  - **Automation** per track: up to 24 lanes and 256 points per lane for volume, pan, or any float effect parameter. Curves are interpolated in real time during live playback and rendered in mixdown WAV/AIFF and stems; lanes can be enabled/disabled, edited and deleted.
+  - **Advanced effect routing** on every pedal (track, bus or master): **Serial / Parallel**, parallel **Blend**, **Sidechain** key from the other tracks for ducking effects, and an **LFO** with target parameter, shape (sine/triangle/square/saw), rate or beat division, optional **tempo sync**, depth and on/off. All of it persists on the effect entry and runs in live playback and offline mixdown.
 - **Virtual instruments & MIDI** — BandLab's instrument tracks rebuilt as a real Web Audio synthesis engine:
-  - **Catalog** — **178 playable instruments** across 11 families (17 drum kits, 21 pianos & keys, 24 synths, 14 bass, 14 guitars, 14 strings, 13 brass, 16 winds, 17 mallets & percussion, 16 world, 12 voices), searchable and filterable in the **Instruments** panel (`Add track` / toolbar button). Every instrument has its own synthesis patch (oscillators, wave tables, FM, noise, filters, envelopes, drum voice recipes) — no samples or mocks. Choosing an instrument for an audio track converts it to an instrument track; every track keeps its own instrument and `Attack / Release / Tone / Glide` controls.
-  - **Playing** — computer keyboard **Musical Typing** (`A W S E D F T G Y H U J K O L P` for pads/notes, `Z/X` octave, `Shift` sustain), on-screen piano keys or **16 named drum pads** for kits, and real **Web MIDI** input device selection. Same engine as playback.
-  - **Smart Chords & Arpeggiator** — Smart Chords locks playing into the chosen key & scale with an XY voicing pad (3-note triads → richer 4–5 note voicings), and the Arpeggiator turns held keys into patterns (Up, Down, Up-Down, Down-Up, Random) with Latch, Rate (`1/4`…`1/32` including triplets), Note Length and Swing.
-  - **MIDI recording & editor** — record from the keyboard/pads/MIDI device onto the selected instrument track to create real MIDI clips (`notes: [{ id, midi, start, duration, velocity }]`), then edit them in the **MIDI Editor** piano roll: select/draw tools, double-click add/remove, drag, resize, multi-select, velocity mode + lane + Randomize, Quantize (incl. triplets), Humanize, Legato, Transpose ±1/±12, Fold and Smart scale view, Copy/Cut/Paste, Undo/Redo, and preview playback. Clips split at the playhead, duplicate, drag between instrument tracks, persist through autosave and survive publish/remix.
-- **AutoPitch** — per-audio-track vocal pitch correction rebuilt as a real AudioWorklet DSP chain (`bl-autopitch`): nearest-scale pitch snapping, retune speed/amount, formant handling and stacked harmony voices. The AutoPitch panel (track badge or toolbar) includes the on/off toggle, 24 presets in 4 categories (Essentials, Hip Hop, Hyperpop, Sci-Fi), 12 keys, 14 scales (major/minor modes, pentatonics, blues, chromatic, custom scale and 7-note Custom Scale pad), 3 algorithms (Original, Low-Latency, Formant-Preserving Beta), Level and Harmony Mix knobs, and **AutoKey** key detection from the track's uploaded audio. It runs live during playback, while monitoring in the Record dialog and inside Mixdown WAV; configuration is stored per audio track (`track.autopitch`).
-- **Vocal Tune Studio** — per-clip vocal and audio tuning with **auto or manual** pitch correction plus timing correction for vocal recordings and **any audio material**. Open it from the toolbar **Vocal Tune** button, the clip bar **Tune** button, or by double-clicking an audio clip. The full-screen editor shows a piano-roll pitch grid (or a timing lane when the material is unpitched): **Analyze audio** detects sung notes with their timing and pitch, or falls back to **timing slices** for drums/percussion; **Auto** snaps targets to the chosen key (12) & scale (14), **Manual** allows any semitone, with **Snap to key**, ± pitch steps, double-click to add a note or slice, drag notes up/down for pitch and left/right for time, and Delete. Every pitch note has **Retune Time** (0–200 ms glide into the target), **Retune Amount** (0–100%), **Volume** (−12…+12 dB), **Formant corr.** (0–100%), **Vibrato** toggle with Rate (3–9 Hz) and Depth (0–100 cents), and **Time offset** (±500 ms). Timing slices correct time offset and volume of unpitched material. The editor includes Preview with **A/B** compare against the original, per-note Reset, Reset all, Undo/Redo, keyboard shortcuts and zoom; tuning is persisted per clip (`clip.vocalTune`) and heard identically in the editor preview, timeline playback and Mixdown WAV.
-- **Audio effects** — BandLab's audio-effects engine rebuilt with real Web Audio processing:
-  - **Catalog** — 79 effects from BandLab Audio Engine metadata (v10.2.35): 74 user-facing effects across 16 groups (Recommended, One Knobs, Polish, Amps & Cabs, Pitch Shift, Compressors, Limiter, Rhythmic, EQ, Delay, Modulation, Distortion, Saturation, Reverb, Utility, Legacy) plus 5 hidden legacy effects kept so old projects and presets still load. **245 factory presets** in 12 groups (Vocals, Enhanced, Tones, Ambient, Modulated, Pushed, Amped, Vintage, Mastering, Video Mix, Experimental, Studio) with chain previews.
-  - **Studio UI** — opens from the toolbar **Effects** button, a track header **Fx** button, or the **Effects** button in the track tools bar; includes a searchable preset library with group chips (Add to chain / Replace — append or swap the track chain), an Add Effect picker with group nav + search across all 74 visible effects, and BandLab-style pedal cards (Gain, Multi Filter, EQs, Boss GE-7 graphic faders with level, 3-band Visual EQ with an interactive response graph, 4-band Multi-Band Compressor, amp/cab controls, one-knob pedals, switches, selects, and per-effect themes from BandLab's metadata with group-colour fallbacks). Pedals support bypass, remove, Clear (two-step), reorder by drag or earlier/later buttons, info popovers, and a live count `n/20`.
-  - **Engine rules** — up to **20 effects per track**, enforced in both the UI and the audio engine; chains are per-track and saved with the project (`track.effects = [{ id, slug, bypass, params }]`), autosaved, covered by undo/redo, and survive reload, publish and remix/fork. Members-only flags from BandLab's catalog are kept as metadata only — every effect and preset is unlocked here, with the 20-effect limit enforced for everyone.
-  - **Live playback** — the transport wires each track as clips → track volume → effect chain (non-bypassed effects only) → master gain; adding, removing, reordering, bypassing or tweaking an effect updates the playing graph in place without restarting playback. A custom AudioWorklet handles sample-level algorithms (pitch shift, octave, bit crusher, reverser, auto-wah, auto-filter, expander/gate, pumper, ducker, transient shaper), and reverbs/cabinets use procedural impulse responses.
-  - **Mixdown / publish** — offline `OfflineAudioContext` rendering runs every audible track as clips → track volume → non-bypassed effects → master gain → master bus compressor, with each clip's tuned buffer (AutoPitch per track and Vocal Tune per clip) applied first, so the exported WAV and published track include the effects and tuning.
-- **Beat Maker** — a 16-step drum/synth sequencer (Boom Bap, Trap, House, Lo‑Fi kits) that synthesises audio with Web Audio, renders one or more bars at the project tempo and adds them as an editable clip on a kit-named track.
-- **Publishing** — publish the mixdown as a track (title, genre, tags, description, cover colour, duration) with an optional auto-post; updating a published project updates the same track. Published tracks can be deleted.
-- **Community** — Hot Now / Fresh Drops / Most Played vertical discover feed with genres, community feed (text posts, hashtag linking, track attachments, likes, post deletion, Latest/Following tabs), Explore search across tracks/artists/tags/genres, track pages (play counting, likes, comments, remix/fork into your studio, delete), user profiles (follow, tracks, stats), Library (projects, published releases, liked songs), Notifications (likes, comments, follows, new drops, unread badge, mark read), global player dock (queue, next/prev, seek, volume/mute).
-- **Backend** — Express 5 + `node:sqlite`, file-backed uploads, real audio/image validation, SQLite foreign keys and cascades, 387-assertion end-to-end API test (including effects catalog integrity, instrument/AutoPitch catalogs, MIDI note normalization, Vocal Tune normalization/analysis/PSOLA DSP/tuned-buffer caching, per-track and per-clip persistence and publish/fork round-trips).
+  - **Catalog** — **514 playable instruments** across 12 families, including **39 drum kits**, 469 synth voices, 6 SoundFonts and the flagship **Evolution One** polysynth (five-voice unison, sub, FM bite, dual filter, morphing XY Smart Chords, Attack/Release/Tone/Glide). Search, family filter and recent-use sorting in the **Instruments** panel; every instrument has its own synthesis patch (oscillators, wavetables, FM, noise, filters, envelopes, drum voice recipes) — no sample mocks. Choosing an instrument converts an audio track to an instrument track.
+  - **SoundFonts (SF2)** — a real SoundFont 2 parser (RIFF/sfbk, sdta/smpl + pdta phdr/pbag/pgen/inst/ibag/igen/shdr) with **6 built-in SF2 presets** and **upload for `.sf2` banks** (up to 32 MB, 24 per project). Presets are playable by the shared instrument scheduler; loaded banks are stored in `doc.soundfonts` and tracks keep their SoundFont preset reference.
+  - **Playing** — computer keyboard **Musical Typing** (`A W S E D F T G Y H U J K O L P`, `Z/X` octave, `Shift` sustain), on-screen piano keys, **16 named drum pads**, MIDI recording, and real **Web MIDI** input device selection.
+  - **Smart Chords & Arpeggiator** — key/scale Smart Chords with an XY voicing pad (3–5 note voicings), and an Arpeggiator (Up, Down, Up-Down, Down-Up, Random) with Latch, note rate incl. triplets, note length and swing.
+  - **Live Performance** — dedicated performance modal with track selector (instrument track or preview bus), instrument picker, octave shift, velocity, sustain (hold), **Keys / Pads** surfaces, panic and computer-keyboard mapping. Notes run through the track's real instrument, volume, routing and effect chain.
+  - **MIDI Editor** — record notes from keyboard/pads/MIDI, then edit in the piano roll: draw/select, double-click add/remove, drag, resize, multi-select, velocity mode + lane + Randomize, Quantize (incl. triplets), Humanize, Legato, Transpose ±1/±12, Fold, smart scale, Copy/Cut/Paste, Undo/Redo, preview playback, zoom. Clips persist as `clip.kind: 'midi'` with `clip.notes`.
+- **AutoPitch** — per-audio-track vocal pitch correction rebuilt as a real AudioWorklet DSP chain (`bl-autopitch`): nearest-scale snapping, retune speed/amount, formant handling and stacked harmony voices. 24 presets, 4 categories, 12 keys, 14 scales, custom scale pad, 3 algorithms, Level, Harmony Mix and **AutoKey** detection. Configuration persists per track and runs in monitoring, playback and mixdown.
+- **Vocal Tune Studio** — per-clip vocal and audio tuning with auto/manual pitch and timing correction for any material. Full editor with piano-roll pitch grid or timing lane, analysis (pitched notes or timing slices), auto key/scale snapping, manual semitones, drag/delete, per-note Retune Time (0–200 ms), Retune Amount, Volume, Formant corr., Vibrato (rate/depth) and Time offset; A/B preview, Undo/Redo, zoom and shortcuts. Runs a pure-JS PSOLA engine (`vocalTuneDSP.js`), and tuning is used by editor preview, transport and mixdown.
+- **Audio effects** — real Web Audio processing:
+  - **Catalog** — **83 effects** from BandLab's v10.2.35 metadata: **78 visible effects** across 16 groups plus 5 hidden legacy effects kept for old projects/presets, and **245 factory presets** in 12 groups. Includes BandLab's **Denoiser, Dynamic EQ, Convolution Reverb, Sidechain Compressor**, amps/cabs (Guitar Amp, Multi Amp Pro with 29 amp models, Guitar/Multi Cab with IR-style speaker simulations), Multi-Band Comp, Noise Gate, DeEsser, Bitcrusher/Lo-Fi distortion, Auto-Wah/Auto-Filter, Gater, delays, modulation, pitch shifters, spring/univerb/hybrid reverbs, EQs and utility effects.
+  - **Studio UI** — searchable preset library with group chips (Add/Replace), Add Effect picker with search across the catalog, BandLab-style pedal cards (knobs, faders, switches, selects, EQ response graph, compressor meters, amp/cab controls, one-knob pedals), bypass, remove, clear, reorder, info popovers, live `n/20` count. Every effect and preset is unlocked for all users.
+  - **Engine rules** — up to **20 effects per track/bus/master**; chains, advanced routing, sidechain and LFO settings persist in the project doc, undo/redo, reload, publish and remix/fork. The transport wires clips → track automation/volume/pan → effect chain → group/aux/monitoring mix → bus chain → master chain and updates live while playing. Custom AudioWorklets handle sample-level algorithms (pitch shift, octave, bitcrusher, reverser, auto-wah, auto-filter, expander/gate, pumper, ducker, transient shaper, denoiser, dynamic EQ, sidechain compressor, LFO modulation); reverbs/cabinets use procedural impulse responses.
+- **Beat Maker** — step sequencer with 4 groove kits (Boom Bap, Trap, House, Lo-Fi), bars (1/2/4), **1/16, 1/8, 1/8T and 1/16T grids**, key, **swing 0–75%** (disabled on triplet grids), per-row custom sample upload, clear grid, preview and add to project. Every hit is synthesized (or replaced by the uploaded sample) and rendered offline at project tempo to a real audio clip; each step starts on its beat, and the tail remains in the file.
+- **Loop Browser** — 27 built-in stereo loops across 9 genres (Lo-Fi, Hip-Hop, House, Techno, Funk, Rock, Jazz, Latin, Ambient) with search, genre tabs, audition preview, and **Add to timeline**; inserted loops carry `followTempo` and stretch to the project BPM.
+- **Analyzer & Tuner** — live **2D spectrum** (log-frequency bars) and **3D waterfall** canvas fed by a microphone/line source or by rendering the current project mix; plus a chromatic **tuner** (YIN-style pitch detection) showing note, Hz, cents and a needle. Works on desktop and mobile.
+- **Library import & project/MIDI exchange** — import audio via drag-drop, picker or the Export hub's Audio & sound library; loop browser shortcut there too. The **Export hub** handles:
+  - **Mixdown** — WAV in **16/24/32-bit PCM or 32/64-bit float** at **44.1/48/96/192 kHz**, and 16-bit **AIFF** at the same rates, all encoded in-browser without ffmpeg.
+  - **Stems ZIP** — master plus one stem per audible track, rendered with the same full mix engine and bundled in a STORE ZIP.
+  - **Project bundle `.blproj`** — ZIP with the project doc plus every uploaded audio file; importing uploads assets and restores the project as one undo step.
+  - **MIDI export/import** — Standard MIDI File with tempo/meter meta events and all MIDI clips as tracks; import creates instrument tracks at the playhead (format 0/1, running status, tempo changes, multi-track).
+  - **Remember as default** — stores format, depth and sample rate in project settings.
+- **Songtree** — branching collaboration on published tracks: start branches, threaded replies, delete, optional branch audio upload, community feed of active trees and latest branches. Persisted server-side with up to 200 branches per track; exposed in the Studio modal, the Songtree community tab and the **Songtree** panel on every published track page.
+- **Localization** — Studio primary chrome/labels localized in **8 languages** (English, Español, Português, Français, Deutsch, 日本語, 한국어, 中文), selectable from More tools or Audio Settings and saved in project settings.
+- **Recording & audio settings** — real microphone capture with MediaRecorder/Web Audio, live input level meter, input-device enumeration/refresh, monitoring, count-in (1+ bars), punch-in/punch-out with automatic stop, 3-minute limit, AutoPitch monitor path and upload of the take into the project. Physical USB/multi-channel interfaces and multi-track simultaneous capture depend on browser/OS Web Audio capabilities; device lists are real when exposed by the browser.
+- **Publishing & community** — publish a mixdown with title, genre, tags, description, cover art and optional auto-post; update an existing published track; delete. Hot Now / Fresh Drops / Most Played discover feed, community feed (posts, hashtags, track attachments, likes, delete, Latest/Following), Explore search, track pages (play counts, likes, comments, remix/fork, Songtree), artist profiles, Library, Notifications and a global player dock.
+- **Backend** — Express 5 + `node:sqlite`, file-backed uploads, WAV validation, SoundFont validation, SQLite foreign keys/cascades, 517-assertion end-to-end API suite (`pnpm test:api`).
 
 ### How audio works without ffmpeg
 
-- Uploaded clips and mixdowns are PCM `.wav` files (`express.raw` → validated WAV header → stored under `data/uploads/audio/`).
-- Decoding, waveform peaks, reverse, fade/trim and offline mixdown run in the browser with `AudioContext` / `OfflineAudioContext`.
-- Beat Maker patterns are synthesised with Web Audio oscillators/noise and rendered through `OfflineAudioContext`; clips span exact musical bars, and the rendered reverb tail beyond the loop length stays in the file so extending a clip reveals it.
-- Effects are a pure Web Audio graph: native biquads, delays, convolvers, waveshapers and compressor nodes plus a bundled AudioWorklet module (`src/studio/fx/worklet.js`) and procedurally generated impulse responses (`src/studio/fx/ir.js`). The same builders (`src/studio/effects.js`) run in live playback and offline mixdown.
-- Virtual instruments are synthesised by `scheduleInstrumentNote` (`src/studio/instruments.js`), a shared note scheduler that builds oscillators, wave tables, FM pairs, noise, filters and ADSR-style envelopes from per-instrument patches (`src/studio/instrumentPatches.js`). The same scheduler drives the Instruments panel preview bus, timeline playback, MIDI recording and the `OfflineAudioContext` mixdown, so MIDI clips render to real audio wherever they play.
-- AutoPitch is an `AudioWorklet` (`src/studio/autopitchWorklet.js`) inserted per audio track with a detector → pitch-snap → formant/harmony voice graph (`src/studio/autopitch.js`); the live transport, Record modal monitor and offline mixdown all build it from the same per-track `autopitch` config.
-- Vocal Tune Studio runs on a pure-JavaScript PSOLA engine (`src/studio/vocalTuneDSP.js`): analysis (`src/studio/vocalTuneAnalysis.js`) uses YIN-style pitch detection to find notes or an onset/energy detector to find timing slices, and `estimatePitchMidiAt` reads the source pitch where a note is added by hand. `processTunedChannels` phase-locks grains to the strongest waveform transition, renders two grain paths (pitch-shifted and formant-preserving) blended by Formant corr., applies the Retune Time glide, Retune Amount, per-note Volume and optional vibrato, shifts notes/slices by their time offset and copies slices raw with gain. `getTunedClipBuffer` (`src/studio/vocalTune.js`) caches rendered source windows and is shared by the editor Preview, timeline transport and `OfflineAudioContext` mixdown.
-- Microphone recording uses `MediaRecorder`/Web Audio when permission is granted. In browsers or embedded WebViews that block `getUserMedia` (and where Web MIDI devices are absent), the Record and Instruments dialogs explain the limitation and remain usable with imported audio / computer-keyboard input.
+- Uploaded clips and mixdowns are PCM `.wav` files (`express.raw` → validated WAV header → stored under `data/uploads/audio/`); SoundFont `.sf2` banks are stored under `data/uploads/soundfonts/`.
+- Decoding, waveform peaks, normalize, time stretch, pitch shift, auto-split, AIFF/WAV encoding and offline mixdown all run in the browser with `AudioContext` / `OfflineAudioContext` / pure JS encoders (`src/studio/audioTools.js` + `src/studio/projectFile.js`).
+- The mix engine (`src/studio/transport.js`) builds the same graph for live playback and `OfflineAudioContext` rendering: per-clip source buffers (with tuning, stretch, pitch, follow-tempo, gain and fade), per-track automation (volume/pan/effect params), channel gain/pan, groups, aux sends, buses, parallel/sidechain/LFO effect routing, master chain and a master compressor/limiter. Tempo-map ramps and time signatures drive timing for both.
+- Beat Maker patterns and the 514 instruments are synthesised by Web Audio voices (`src/studio/beatmaker.js`, `instruments.js`, `instrumentPatches.js`, `soundfont.js`, `soundfontRegistry.js`). The same scheduler drives preview, live performance, MIDI recording, playback and offline mixdown.
+- AutoPitch (`autopitch.js` + `autopitchWorklet.js`) and Vocal Tune Studio (`vocalTuneDSP.js`, `vocalTuneAnalysis.js`, `vocalTune.js`) are shared by monitoring, preview, transport and mixdown.
+- Effects use native Web Audio nodes plus bundled AudioWorklets (`src/studio/fx/worklet.js`) and procedural impulse responses (`src/studio/fx/ir.js`); builders in `src/studio/effects.js` run live and offline.
+- Project bundles (`.blproj`) and stems use a small pure-JS STORE ZIP writer/reader (`src/studio/zip.js`); MIDI uses a pure-JS SMF parser/writer (`src/studio/midiFile.js`).
+
+### Honest browser/hardware limits
+
+- **NAM / TONE3000**: Neural Amp Modeler `.nam` inference and the TONE3000 online model library are not bundled (they require a neural inference runtime and a TONE3000 API key). The app does not fake them; the Audio Settings note explains that these and physical USB multichannel, 192 kHz live monitoring and VST3 plug-ins are outside this browser build. The amp/cab effects that are present (Guitar Amp, Multi Amp Pro, Guitar/Multi Cab) are real Web Audio models, and 192 kHz / float depths are real in offline exports.
+- **Encoding formats**: mixdown supports WAV (PCM/float) and AIFF (16-bit); MP3/OGG/FLAC encoding is not bundled. Audio **import** accepts WAV, MP3, M4A, OGG, WebM, AAC and FLAC and decoded via the browser.
+- **Recording hardware**: microphone capture, device enumeration, monitoring, count-in and punch in/out work through standard Web APIs. Simultaneous multi-channel USB recording depends on the OS/browser exposing those inputs; no native driver is installed.
+- **Instrument count**: 514 playable instruments = 508 built-in synthesis patches plus 6 built-in SoundFont presets; users can load their own SF2 banks on top. They run inside this Web Audio engine rather than as third-party VST3 binaries.
+- **Limits** — 128 tracks, 1,200 clips, 64 tempo-map points, 32 groups, 24 buses, 24 automation lanes per track (256 points each), 20 effects per chain, 24 SoundFonts per project, 1,000 undo steps, 1.8 MB project JSON payload, 80 MB audio upload. These are documented app limits, not paywalls.
 
 ## Routes
 
@@ -77,7 +106,7 @@ Requirements: Node 26 + pnpm (uses the built-in `node:sqlite` module; no native 
 | `/feed`             | Community feed — Latest / Following                         |
 | `/explore`          | Search + genre browse (`?q=`, `?genre=`)                    |
 | `/library` 🔒       | Projects, Published, Liked songs                            |
-| `/track/:id`        | Track page — play, like, comment, remix, share              |
+| `/track/:id`        | Track page — play, like, comment, remix, share, Songtree    |
 | `/notifications` 🔒 | Activity list + unread badge                                |
 | `/:username`        | Artist profile, follow, Edit profile (own)                  |
 | `/services`         | Overview of every area, wired to live counts                |
@@ -89,9 +118,10 @@ Requirements: Node 26 + pnpm (uses the built-in `node:sqlite` module; no native 
 All routes live in `server/index.js`; JSON in/out, auth via `bl_session` cookie.
 
 - **Auth** `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`, `PATCH /api/auth/profile`, `POST /api/avatar`
-- **Uploads** `POST /api/audio` (raw WAV body; headers `X-File-Name`, `X-Kind: mix|clip`, `X-Duration`)
+- **Uploads** `POST /api/audio` (raw WAV body; headers `X-File-Name`, `X-Kind: mix|clip`, `X-Duration`), `POST /api/soundfonts` (raw `.sf2` body, max 32 MB)
 - **Projects** `GET/POST /api/projects`, `GET/PATCH/DELETE /api/projects/:id`
-- **Tracks** `GET /api/tracks`, `GET /api/tracks/:id`, `POST /api/tracks`, `DELETE /api/tracks/:id`, `POST /api/tracks/:id/play|like|fork|comments`, `DELETE /api/tracks/:id/like`, `DELETE /api/comments/:id`
+- **Tracks** `GET /api/tracks`, `GET /api/tracks/:id`, `POST /api/tracks`, `DELETE /api/tracks/:id`, `POST /api/tracks/:id/play|like|fork|comments`, `GET /api/tracks/:id/comments`, `DELETE /api/tracks/:id/like`, `DELETE /api/comments/:id`
+- **Songtree** `GET /api/tracks/:id/tree`, `POST /api/tracks/:id/tree` (`{ body, parentId?, audioUrl? }`), `DELETE /api/tree/:id`, `GET /api/songtree`
 - **Feed** `GET /api/feed?tab=latest|following`, `POST /api/posts`, `DELETE /api/posts/:id`, `POST/DELETE /api/posts/:id/like`
 - **Social** `GET /api/users/suggestions`, `GET /api/users/:username`, `POST/DELETE /api/users/:username/follow`
 - **Activity** `GET /api/notifications`, `POST /api/notifications/read`
@@ -101,46 +131,51 @@ All routes live in `server/index.js`; JSON in/out, auth via `bl_session` cookie.
 
 ```
 server/
-  index.js        Express app: validation, auth, uploads, all API routes, SPA fallback
+  index.js        Express app: validation, auth, uploads, Songtree, all API routes, SPA fallback
   db.js           SQLite schema (users, sessions, projects, assets, tracks, likes,
-                  comments, follows, posts, post_likes, notifications) + helpers
+                  comments, follows, posts, post_likes, notifications, songtree_nodes) + helpers
   data/           Created at runtime — SQLite DB + uploads (not shipped)
 src/
   pages/          Landing, Auth, Discover, Feed, Explore, Library, Track, Profile,
                   Notifications, Services, StudioStart/StudioPage
-  studio/         Studio engine: useStudioDoc (state/history/autosave/import/beat/MIDI record/publish),
-                  Timeline, EffectsPanel, InstrumentsPanel, AutoPitchPanel, VocalTuneStudio,
-                  MidiEditorModal, BeatMakerModal, RecordModal, PublishModal, transport.js,
-                  model.js, preview.js, audio.js, beatmaker.js
-    instrumentsCatalog.js 178-instrument catalog, families, drum pads, control normalization
-    instrumentPatches.js  Per-instrument synthesis recipes (oscillators, FM, noise, filters, drums)
-    instruments.js        scheduleInstrumentNote — shared live/offline instrument voice scheduler
-    autopitchCatalog.js   24 presets, 4 categories, 12 keys, 14 scales, 3 algorithms, AutoKey
-    autopitch.js          createAutoPitchChain — per-track AudioWorklet chain for live/offline
-    autopitchWorklet.js   AutoPitch AudioWorklet processor source
-    vocalTuneCatalog.js   Per-clip/per-note tuning model, clamping, snap/step/reset helpers
-    vocalTuneAnalysis.js  Pitch note detection, timing-slice analysis, source pitch estimate
-    vocalTuneDSP.js       PSOLA two-path tuning engine (retune, formant, volume, vibrato, timing)
-    vocalTune.js          Tuned-buffer provider + LRU cache for preview, transport and mixdown
-    effects.js            Web Audio builders for all 79 effects + createEffectChain
-    effectsCatalog.js     Generated catalog: 79 effects, 16 groups, 245 presets, 12 preset groups
-    effectsModel.js       Effect/param normalization, presets → chains, display formatting
-    fx/                   AudioWorklet kernels (worklet.js) + procedural impulse responses (ir.js)
+  studio/         Studio engine and UI
+    useStudioDoc.js       state, history (1,000 steps), autosave, import/export, beat, MIDI record, publish
+    Timeline.jsx          timeline, ruler, clips, track headers, clip tools entry, selection bar
+    StudioPage.jsx        studio shell, toolbar, More tools menu, all modal wiring
+    fx / effects*.js      Web Audio effects builders, catalog (83 effects / 245 presets), model, worklets, IRs
+    instruments*.js       instrument catalog (508 patches + SoundFonts), patches, note scheduler
+    soundfont*.js         SF2 parser/runtime + registry (6 built-in presets, uploaded banks)
+    beatmaker.js          Beat Maker grids, swing, custom samples, offline render
+    loops.js              built-in follow-tempo loop bank (27 loops, 9 genres)
+    tempo.js              tempo map, time signatures, metronome/bar-beat math
+    automation.js         automation lanes/points/interpolation
+    audioTools.js         WAV (PCM/float) + AIFF encoders, normalize, onset detect, slice/resample helpers
+    transport.js          live + OfflineAudioContext mix engine (groups, buses, sends, automation, LFO, sidechain)
+    projectFile.js        export option resolution, mixdown/stems encoding, .blproj bundle encode/decode, remap
+    midiFile.js           Standard MIDI File parser/writer
+    zip.js                STORE ZIP writer/reader for .blproj and stems
+    i18n.js              8-language dictionary/helpers; I18nContext.jsx
+    tuner.js              YIN-style pitch detection for the chromatic tuner
+    autopitch*.js / vocalTune*.js  AutoPitch worklet chain + Vocal Tune PSOLA engine & analysis
+    MixerModal.jsx, TempoMeterModal.jsx, SettingsModal.jsx, ExportModal.jsx,
+    LoopBrowserModal.jsx, AnalyzerModal.jsx, LivePerformanceModal.jsx,
+    ClipToolsModal.jsx, SongtreeModal.jsx, InstrumentsPanel.jsx, EffectsPanel.jsx,
+    BeatMakerModal.jsx, RecordModal.jsx, MidiEditorModal.jsx, AutoPitchPanel.jsx,
+    VocalTuneStudio.jsx, PublishModal.jsx, AddTrackModal.jsx, model.js, preview.js, audio.js
   components/     TopBar/MobileNav, GlobalPlayer, CommentsDrawer, TrackCard, CoverArt,
                   Avatar, Logo, Modal
   context/        AuthContext, PlayerContext, ToastContext
   hooks/          usePageTitle
-  styles/         theme.css tokens + layout/pages/social/studio/studio-effects/studio-instruments/studio-vocaltune styles
+  styles/         theme.css + social/studio/studio-effects/studio-instruments/studio-vocaltune/studio-modals/studio-advanced
 tests/
-  api.test.mjs    Isolated end-to-end API suite (`pnpm test:api`)
+  api.test.mjs    Isolated end-to-end API suite (517 assertions, `pnpm test:api`)
 ```
 
 ## Notes
 
-- `server/data/` is intentionally empty in the delivered tree; the first run creates it. Delete it to reset the instance.
+- `server/data/` is intentionally clean in the delivered tree; the first run creates it. Delete it to reset the instance.
 - The UI copy, icons, colours and layout are modelled on BandLab's public web app for this rebuild; the backend, schema, studio engine and audio pipeline are original to this project.
-- Effects follow BandLab's behaviour (per-track chains, 20-effect limit, preset library, pedal UI) but not its membership paywall: all 74 picker effects and all 245 presets are available to every account, with `mem` flags kept only as catalog metadata. The five legacy effects are hidden from the picker but remain renderable in saved projects and presets.
-- Instruments, AutoPitch and the MIDI Editor are likewise unlocked for every account: all 178 instruments, 24 AutoPitch presets, 14 scales and 3 algorithms are available without membership. MIDI clips and AutoPitch settings persist in the existing project `data` JSON (`track.type: 'instrument'`, `track.instrument`, `track.autopitch`, `clip.kind: 'midi'`, `clip.notes`), so old projects keep loading and publish/fork round-trips preserve everything. Audio tracks only hold audio clips; instrument tracks only hold MIDI clips.
-- Vocal Tune Studio is unlocked for every account as well: all keys, scales, analysis, pitch/time editing, Retune Time/Amount, Volume, Formant corr. and Vibrato controls are available without membership. Tuning lives on each audio clip in the existing project `data` JSON (`clip.vocalTune = { enabled, auto, key, scale, analyzed, notes: [...] }`), so old projects keep loading and publish/fork round-trips preserve tuning. Pitched notes carry pitch and time plus retune/volume/formant/vibrato controls; timing slices carry time offset and volume for unpitched audio.
-- The 178 instruments are original Web Audio synthesis recipes modelled on the character of each instrument family (e.g. Studio Kit, 808/Trap-style kits, Grand Piano, drawbar organs, analog-style synths, acoustic strings, world instruments, choirs) — no third-party sample libraries are bundled.
-- Mobile is the primary reference viewport (the studio is tuned for phones first, desktop second).
+- Effects follow BandLab's behaviour (per-track/bus/master chains, 20-effect limit, preset library, pedal UI) but not its membership paywall: all 78 visible effects, the advanced routing/LFO/sidechain controls and all 245 presets are available to every account. The five legacy effects are hidden from the picker but remain renderable in saved projects and presets.
+- Instruments, SoundFonts, AutoPitch, Vocal Tune Studio, Beat Maker grids/custom samples, Live Performance, Mixer routing/automation, Analyzer, Loop Browser, Songtree and its branches, all export formats and the 8 languages are unlocked for every account. New state lives in the existing project `data` JSON (`tempoMap`, `timeSignature`, `tracks[].automation`, `tracks[].groupId/output/sends`, `groups`, `buses`, `masterEffects`, `soundfonts`, `settings`, clip `gain/timeStretch/pitchShift/followTempo`, `clip.vocalTune`, `clip.notes`), so old projects keep loading and publish/fork round-trips preserve everything.
+- Instruments and SoundFont presets are original Web Audio synthesis recipes / parsed SF2 data; no third-party sample libraries are bundled.
+- Mobile is the primary reference viewport (the studio is tuned for phones first, desktop second); all new modals were checked at 381×632 and desktop widths.

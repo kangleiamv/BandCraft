@@ -12,7 +12,7 @@ import { detectOnsets, encodeWavPCM, normalizeGain, resampleChannels, sliceChann
 import {
   MAX_AUTOMATION_LANES, clampAutomationValue, removeAutomationPoint as removeAutoPoint, upsertAutomationPoint,
 } from './automation.js';
-import { getKit } from './beatmaker.js';
+import { getKit, gridStepDur, patternTotalSteps } from './beatmaker.js';
 import { PRESETS } from './effectsCatalog.js';
 import {
   MAX_EFFECTS_PER_TRACK, makeEffect, normalizeEffectEntry, normalizeParamValue, paramDef, presetToEffects,
@@ -1894,14 +1894,15 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
     }
     if (!track) throw new Error('Add an audio track before adding a beat.');
 
-    const step = 60 / (fresh.bpm || 92) / 4;
+    const step = gridStepDur(fresh.bpm || 92, pattern.grid || '16');
     const startAt = snapTime(playheadRef.current, step);
     // The rendered buffer carries a short reverb/delay tail; the clip itself spans
     // exactly the musical bars so copies line up on the grid. The tail stays in the
     // source and can be revealed by dragging the clip's right trim edge.
-    const loopDur = round3((pattern.bars || 1) * 16 * step);
+    const loopDur = round3(patternTotalSteps(pattern) * step);
+    const gridLabel = pattern.grid && pattern.grid !== '16' ? ` · ${pattern.grid === '8' ? '1/8' : pattern.grid === '8t' ? '1/8T' : '1/16T'}` : '';
     const clip = {
-      id: uid('clip'), trackId: track.id, name: `${kit.name} · ${pattern.bars} bar${pattern.bars > 1 ? 's' : ''}`,
+      id: uid('clip'), trackId: track.id, name: `${kit.name} · ${pattern.bars} bar${pattern.bars > 1 ? 's' : ''}${gridLabel}`,
       audioUrl: uploaded.url, start: round3(startAt), offset: 0, duration: loopDur,
       sourceDuration: round3(Math.max(loopDur, buffer.duration)), peaks, kind: 'beat',
     };

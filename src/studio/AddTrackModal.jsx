@@ -3,6 +3,8 @@ import {
   AudioLines, Drum, KeyboardMusic, Mic2, Plus, UploadCloud,
 } from 'lucide-react';
 import Modal from '../components/Modal.jsx';
+import { allInstruments } from './instrumentsCatalog.js';
+import { MAX_TRACKS } from './model.js';
 
 /**
  * BandLab Studio — "Add a track" chooser.
@@ -34,7 +36,7 @@ const OPTIONS = [
     desc: 'Drums, keys, synths, guitars, strings & more',
     icon: KeyboardMusic,
     tone: 'violet',
-    badge: '178',
+    badge: null,
     feature: true,
     needsNewTrack: true,
   },
@@ -55,7 +57,7 @@ const OPTIONS = [
   },
 ];
 
-export const ADD_TRACK_MAX = 16;
+export const ADD_TRACK_MAX = MAX_TRACKS;
 
 export default function AddTrackModal({
   open, onClose, onPick, trackCount = 0, maxTracks = ADD_TRACK_MAX, importing = false,
@@ -79,6 +81,7 @@ export default function AddTrackModal({
             : opt.id === 'import' && importing
               ? 'An import is already underway…'
               : opt.desc;
+          const badge = opt.id === 'instruments' ? String(allInstruments().length) : opt.badge;
           return (
             <button
               key={opt.id}
@@ -93,7 +96,7 @@ export default function AddTrackModal({
               <span className="at-opt-text">
                 <span className="at-opt-title">
                   <strong>{opt.title}</strong>
-                  {opt.badge && <em>{opt.badge}</em>}
+                  {badge && <em>{badge}</em>}
                 </span>
                 <small>{desc}</small>
               </span>

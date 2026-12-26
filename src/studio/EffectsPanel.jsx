@@ -14,7 +14,7 @@ import {
 import {
   EFFECT_GROUPS, EFFECTS, MAX_EFFECTS_PER_TRACK, PRESET_GROUPS, PRESETS,
 } from './effectsCatalog.js';
-import { getEffect, isParamVisible } from './effectsModel.js';
+import { LFO_BEATS, LFO_SHAPES, getEffect, isParamVisible } from './effectsModel.js';
 import {
   FxBigKnob, FxKnob, Ge7Control, MultiBandCompControl, ParamControl, VisualEqControl, stripPrefix,
 } from './fxControls.jsx';
@@ -187,21 +187,39 @@ const SPECIAL_CLASS = {
 
 const PedalCard = React.memo(function PedalCard({
   entry, index, total, dragging, dropTarget, onSetParam, onRemove, onToggleBypass, onMove, onDragStart, onDragMove, onDragEnd,
+  onUpdate, tracks,
 }) {
   const effectDef = getEffect(entry.slug);
   const [infoOpen, setInfoOpen] = useState(false);
+  const [advOpen, setAdvOpen] = useState(false);
   const name = effectDef?.name || entry.slug;
   const bypass = Boolean(entry.bypass);
   const vars = useMemo(() => (effectDef ? paletteFor(effectDef) : {}), [effectDef]);
   const onChange = useCallback((paramSlug, value) => onSetParam(entry.id, paramSlug, value), [onSetParam, entry.id]);
+  const onPatch = useCallback((patch) => onUpdate?.(entry.id, patch), [onUpdate, entry.id]);
 
-  useEffect(() => { setInfoOpen(false); }, [entry.slug]);
+  useEffect(() => { setInfoOpen(false); setAdvOpen(false); }, [entry.slug]);
 
   if (!effectDef) return null;
   const visibleDefs = effectDef.params.filter((p) => isParamVisible(entry.slug, p.slug, entry.params));
+  const floatDefs = visibleDefs.filter((p) => p.kind === 'float');
+  const lfo = entry.lfo || null;
+  const routing = entry.routing === 'parallel' ? 'parallel' : 'serial';
+  const mix = Number.isFinite(Number(entry.mix)) ? Number(entry.mix) : 1;
+  const sidechain = entry.sidechainSource || '';
+  const patchLfo = (patch) => {
+    if (!lfo) return;
+    onPatch({ lfo: { ...lfo, on: true, ...patch } });
+  };
+  const toggleLfo = (on) => {
+    if (!on) { onPatch({ lfo: null }); return; }
+    if (!floatDefs.length) return;
+    onPatch({ lfo: { on: true, param: floatDefs[0].slug, rate: 1, beats: 1, sync: false, depth: 0.5, shape: 'sine' } });
+  };
   const cls = [
     'fxpedal', SPECIAL_CLASS[entry.slug] || '', bypass ? 'is-bypassed' : '', dragging ? 'is-dragging' : '',
-    dropTarget ? 'is-drop' : '', infoOpen ? 'is-info-open' : '',
+    dropTarget ? 'is-drop' : '', infoOpen ? 'is-info-open' : '', advOpen ? 'is-adv-open' : '',
+    routing === 'parallel' ? 'is-parallel' : '', lfo ? 'has-lfo' : '',
   ].filter(Boolean).join(' ');
 
   return (
@@ -231,6 +249,16 @@ const PedalCard = React.memo(function PedalCard({
         </div>
         <button
           type="button"
+          className={`fxpedal-icon fxpedal-adv-btn ${advOpen ? 'is-on' : ''} ${routing === 'parallel' || lfo ? 'has-badge' : ''}`}
+          aria-label={advOpen ? `Hide routing & LFO for ${name}` : `Routing & LFO for ${name}`}
+          aria-expanded={advOpen}
+          title="Routing, blend, sidechain & LFO modulation"
+          onClick={() => setAdvOpen((v) => !v)}
+        >
+          <SlidersHorizontal size={14} />
+        </button>
+        <button
+          type="button"
           className={`fxpedal-icon fxpedal-info-btn ${infoOpen ? 'is-on' : ''}`}
           aria-label={infoOpen ? `Hide details for ${name}` : `About ${name}`}
           aria-expanded={infoOpen}
@@ -252,6 +280,90 @@ const PedalCard = React.memo(function PedalCard({
 
       <div className="fxpedal-body">
         <PedalControls effectDef={effectDef} entry={entry} onChange={onChange} normalize={undefined} />
+        {advOpen && (
+          <div className="fxadv" role="group" aria-label={`Routing and modulation for ${name}`}>
+            <div className="fxadv-row">
+              <label className="fxadv-field">
+                <span>Routing</span>
+                <select value={routing} onChange={(e) => onPatch({ routing: e.target.value })} aria-label={`${name} routing`}>
+                  <option value="serial">Serial</option>
+                  <option value="parallel">Parallel (send &amp; return)</option>
+                </select>
+              </label>
+              <label className="fxadv-field fxadv-mix">
+                <span>Blend <em>{Math.round(mix * 100)}%</em></span>
+                <input
+                  type="range" min="0" max="1" step="0.01" value={mix}
+                  onChange={(e) => onPatch({ mix: Number(e.target.value) })}
+                  aria-label={`${name} dry/wet blend`}
+                />
+              </label>
+            </div>
+            <div className="fxadv-row">
+              <label className="fxadv-field fxadv-sidechain">
+                <span>Sidechain key</span>
+                <select value={sidechain} onChange={(e) => onPatch({ sidechainSource: e.target.value || null })} aria-label={`${name} sidechain source`}>
+                  <option value="">None (process own input)</option>
+                  {(tracks || []).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                  {sidechain && !(tracks || []).some((t) => t.id === sidechain) && <option value={sidechain}>Saved source</option>}
+                </select>
+              </label>
+              <span className="fxadv-hint">Parallel blends the wet signal with the dry input. Sidechain key drives compressors, gates and duckers from another track.</span>
+            </div>
+            <div className="fxadv-lfo">
+              <div className="fxadv-lfo-head">
+                <label className="fxadv-check">
+                  <input type="checkbox" checked={Boolean(lfo)} onChange={(e) => toggleLfo(e.target.checked)} disabled={!floatDefs.length && !lfo} />
+                  <strong>LFO modulation</strong>
+                </label>
+                <span className="fxadv-hint">{floatDefs.length ? 'Automatically sweep a continuous parameter.' : 'This effect has no continuous parameters to modulate.'}</span>
+              </div>
+              {lfo && (
+                <div className="fxadv-lfo-grid">
+                  <label className="fxadv-field">
+                    <span>Parameter</span>
+                    <select value={lfo.param || ''} onChange={(e) => (e.target.value ? patchLfo({ param: e.target.value }) : onPatch({ lfo: null }))} aria-label={`${name} LFO target parameter`}>
+                      {floatDefs.map((p) => <option key={p.slug} value={p.slug}>{stripPrefix(p.name)}</option>)}
+                      {!floatDefs.some((p) => p.slug === lfo.param) && <option value={lfo.param}>{lfo.param}</option>}
+                    </select>
+                  </label>
+                  <label className="fxadv-field">
+                    <span>Shape</span>
+                    <select value={lfo.shape || 'sine'} onChange={(e) => patchLfo({ shape: e.target.value })} aria-label={`${name} LFO shape`}>
+                      {LFO_SHAPES.map((sh) => <option key={sh} value={sh}>{sh[0].toUpperCase() + sh.slice(1)}</option>)}
+                    </select>
+                  </label>
+                  <label className="fxadv-field fxadv-num">
+                    <span>Rate (Hz)</span>
+                    <input
+                      type="number" min="0.05" max="20" step="0.05" value={lfo.rate ?? 1}
+                      onChange={(e) => { const v = Number(e.target.value); if (Number.isFinite(v) && v > 0) patchLfo({ rate: Math.min(20, Math.max(0.05, v)) }); }}
+                      aria-label={`${name} LFO rate in hertz`}
+                    />
+                  </label>
+                  <label className="fxadv-field fxadv-depth">
+                    <span>Depth <em>{Math.round((lfo.depth ?? 0) * 100)}%</em></span>
+                    <input
+                      type="range" min="0" max="1" step="0.01" value={lfo.depth ?? 0}
+                      onChange={(e) => patchLfo({ depth: Number(e.target.value) })}
+                      aria-label={`${name} LFO depth`}
+                    />
+                  </label>
+                  <label className="fxadv-field">
+                    <span>Beats</span>
+                    <select value={lfo.beats ?? 1} onChange={(e) => patchLfo({ beats: Number(e.target.value) })} disabled={!lfo.sync} aria-label={`${name} LFO beats`}>
+                      {LFO_BEATS.map((b) => <option key={b} value={b}>{b} beat{b === 1 ? '' : 's'}</option>)}
+                    </select>
+                  </label>
+                  <label className="fxadv-check fxadv-sync">
+                    <input type="checkbox" checked={Boolean(lfo.sync)} onChange={(e) => patchLfo({ sync: e.target.checked })} />
+                    <span>Sync to tempo</span>
+                  </label>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
         {infoOpen && (
           <div className="fxpedal-info" role="note" aria-label={`About ${name}`}>
             <div className="fxpedal-info-head">
@@ -537,8 +649,8 @@ function EffectPicker({ atLimit, onPick, onClose, onLimit }) {
 /* ------------------------------------------------------------------ */
 
 export default function EffectsPanel({
-  open, onClose, track, tracks, onPickTrack,
-  onAddEffect, onApplyPreset, onRemoveEffect, onToggleBypass, onSetParam, onMoveEffect, onClearEffects, onLimit,
+  open, onClose, track, tracks, onPickTrack, scope = '', scopeOptions = null, onPickScope,
+  onAddEffect, onApplyPreset, onRemoveEffect, onToggleBypass, onSetParam, onMoveEffect, onClearEffects, onLimit, onUpdateEffect,
 }) {
   const [showLib, setShowLib] = useState(true);
   const [query, setQuery] = useState('');
@@ -739,7 +851,24 @@ export default function EffectsPanel({
           <strong className="fxe-title">Effects</strong>
           <label className="fxe-tracksel" title="Switch the track whose effects you are editing">
             <span className="fxe-track-dot" style={{ background: track?.color || '#5b6472' }} aria-hidden="true" />
-            {tracks.length === 0 ? (
+            {Array.isArray(scopeOptions) && scopeOptions.length > 0 ? (
+              <select
+                aria-label="Chain with effects"
+                value={scope || track?.id || ''}
+                onChange={(e) => { if (e.target.value) (onPickScope || onPickTrack)?.(e.target.value); }}
+              >
+                {!track && <option value="">Select a chain…</option>}
+                {['Tracks', 'Buses', 'Master'].map((grp) => {
+                  const items = scopeOptions.filter((o) => o.group === grp);
+                  if (!items.length) return null;
+                  return (
+                    <optgroup key={grp} label={grp}>
+                      {items.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                    </optgroup>
+                  );
+                })}
+              </select>
+            ) : tracks.length === 0 ? (
               <select aria-label="Track with effects" value="" disabled>
                 <option value="">No tracks yet</option>
               </select>
@@ -756,7 +885,7 @@ export default function EffectsPanel({
               </select>
             )}
           </label>
-          {hasTrack && <span className="fxe-track-hint" title="Effects only process audio on this track. Each track keeps its own chain.">per-track chain</span>}
+          {hasTrack && <span className="fxe-track-hint" title={scope === 'master' ? 'Master effects process the final stereo mix.' : String(scope).startsWith('bus:') ? 'Bus effects process every track routed or sent to this bus.' : 'Effects only process audio on this track. Each track keeps its own chain.'}>{scope === 'master' ? 'master bus chain' : String(scope).startsWith('bus:') ? 'bus chain' : 'per-track chain'}</span>}
         </div>
         <div className="fxe-top-right">
           {hasTrack && (
@@ -801,7 +930,7 @@ export default function EffectsPanel({
                   <span className="fxe-chain-track" title={`Track: ${track.name}`}>
                     <i style={{ background: track.color }} aria-hidden="true" />{track.name}
                   </span>
-                  <span className="fxe-chain-flow" aria-hidden="true">Input → effects → fader → master</span>
+                  <span className="fxe-chain-flow" aria-hidden="true">{scope === 'master' ? 'Mix bus → master effects → output' : String(scope).startsWith('bus:') ? 'Bus input → effects → return to master' : 'Input → effects → fader → master'}</span>
                 </div>
                 <div className="fxe-chain-bar-right">
                   {atLimit && <span className="fxe-limit-tag" role="status">Limit reached</span>}
@@ -831,7 +960,7 @@ export default function EffectsPanel({
                 <div className="fxe-empty">
                   <div className="fxe-empty-card">
                     <span className="fxe-empty-icon"><SlidersHorizontal size={24} /></span>
-                    <h3>No effects on this track yet</h3>
+                    <h3>No effects on {scope === 'master' ? 'the master bus' : String(scope).startsWith('bus:') ? `bus “${track.name.replace(/^Bus · /, '')}”` : 'this track'} yet</h3>
                     <p>Shape your sound with amps, EQs, compressors, delays, reverbs and more — or apply a ready-made chain from the preset library.</p>
                     <button type="button" className="fxe-add big" onClick={openPicker}>
                       <Plus size={16} /><span>Add Effect</span>
@@ -855,6 +984,8 @@ export default function EffectsPanel({
                       onRemove={onRemoveEffect}
                       onToggleBypass={onToggleBypass}
                       onMove={onMoveEffect}
+                      onUpdate={onUpdateEffect}
+                      tracks={tracks}
                       onDragStart={onDragStart}
                       onDragMove={onDragMove}
                       onDragEnd={onDragEnd}

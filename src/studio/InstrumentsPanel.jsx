@@ -9,17 +9,18 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Circle, Drum, Grid3x3, KeyboardMusic, Minus, Plus, RotateCcw, Search, Shuffle,
-  SlidersHorizontal, Sparkles, Square, X,
+  Circle, Drum, Grid3x3, KeyboardMusic, Layers, Loader2, Minus, Plus, RotateCcw, Search, Shuffle,
+  SlidersHorizontal, Sparkles, Square, Star, Trash2, Upload, X,
 } from 'lucide-react';
 import {
   AUTOPITCH_KEYS, AUTOPITCH_SCALES, scalePitchClasses,
 } from './autopitchCatalog.js';
 import {
-  DEFAULT_INSTRUMENT_ID, INSTRUMENTS, INSTRUMENT_FAMILIES, INSTRUMENT_FAMILY_COUNTS,
-  drumPadsFor, getInstrument, midiNoteName, normalizeInstrumentControls, searchInstruments,
+  DEFAULT_INSTRUMENT_ID, INSTRUMENT_FAMILIES, allInstruments, drumPadsFor, getInstrument,
+  instrumentsByFamily, midiNoteName, normalizeInstrumentControls, searchInstruments,
 } from './instrumentsCatalog.js';
 import { preparePreview, previewNote } from './preview.js';
+import { onSoundfontsChanged } from './soundfontRegistry.js';
 
 const MELODIC_CODES = [
   'KeyA', 'KeyW', 'KeyS', 'KeyE', 'KeyD', 'KeyF', 'KeyT', 'KeyG', 'KeyY',
@@ -48,9 +49,13 @@ export default function InstrumentsPanel({
   open, blocked = false, onClose, track = null, tracks = [], bpm = 92,
   onPickTrack, onAddInstrumentTrack, onSetInstrument, onSetControl, onResetControls,
   midiRecording = false, onStartMidiRecord, onStopMidiRecord, onRecordNoteOn, onRecordNoteOff,
+  soundfonts = [], onAttachSoundfont, onRemoveSoundfont,
 }) {
   const [query, setQuery] = useState('');
   const [family, setFamily] = useState('all');
+  const [sfTick, setSfTick] = useState(0);
+  const [sfBusy, setSfBusy] = useState(false);
+  const sfInputRef = useRef(null);
   const [previewId, setPreviewId] = useState(DEFAULT_INSTRUMENT_ID);
   const [octave, setOctave] = useState(0);
   const [sustain, setSustainState] = useState(false);
@@ -84,10 +89,26 @@ export default function InstrumentsPanel({
   const insTracks = useMemo(() => tracks.filter((t) => t.type === 'instrument'), [tracks]);
   const fxSig = useMemo(() => JSON.stringify(isInstTrack ? (track.effects || []) : []), [isInstTrack, track?.effects]);
   const families = useMemo(() => [
-    { id: 'all', name: 'All', count: INSTRUMENTS.length },
-    ...INSTRUMENT_FAMILIES.map((f) => ({ ...f, count: INSTRUMENT_FAMILY_COUNTS[f.id] || 0 })),
-  ], []);
-  const results = useMemo(() => searchInstruments(query, family), [query, family]);
+    { id: 'all', name: 'All', count: allInstruments().length },
+    ...INSTRUMENT_FAMILIES.map((f) => ({ ...f, count: instrumentsByFamily(f.id).length })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  ], [sfTick, soundfonts.length]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const results = useMemo(() => searchInstruments(query, family), [query, family, sfTick, soundfonts.length]);
+  const totalInstruments = allInstruments().length;
+
+  // The SoundFont registry is a module-level singleton — refresh the list when
+  // banks are registered or removed (upload, removal, project load, undo).
+  useEffect(() => onSoundfontsChanged(() => setSfTick((t) => t + 1)), []);
+
+  const pickSoundfontFile = () => { if (!sfBusy) sfInputRef.current?.click(); };
+  const onSoundfontPicked = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || sfBusy) return;
+    setSfBusy(true);
+    try { await onAttachSoundfont?.(file); } finally { setSfBusy(false); }
+  };
 
   /* ----------------------------- refs ---------------------------------- */
   const openRef = useRef(open); openRef.current = open;
@@ -687,7 +708,7 @@ export default function InstrumentsPanel({
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search instruments, kits, voices…"
+              placeholder={`Search ${totalInstruments} instruments, kits, voices…`}
               aria-label="Search instruments"
               spellCheck={false}
             />
@@ -706,7 +727,70 @@ export default function InstrumentsPanel({
               </button>
             ))}
           </div>
+          <div className="vi-sf-strip" aria-label="SoundFont banks">
+            <span className="vi-sf-label"><Layers size={12} /> SF2</span>
+            {(soundfonts || []).map((sf) => (
+              <span key={sf.id} className={`vi-sf-chip ${sf.builtin ? 'is-builtin' : ''}`} title={`${sf.name} · ${(sf.presets || []).length} presets`}>
+                <button
+                  type="button"
+                  className="vi-sf-chip-main"
+                  onClick={() => { setFamily('soundfonts'); setQuery(''); }}
+                >
+                  {sf.builtin ? 'Built-in' : sf.name.replace(/\.sf2$/i, '')}<em>{(sf.presets || []).length}</em>
+                </button>
+                {!sf.builtin && (
+                  <button
+                    type="button"
+                    className="vi-sf-del"
+                    onClick={() => onRemoveSoundfont?.(sf.id)}
+                    aria-label={`Remove SoundFont ${sf.name}`}
+                    title="Remove SoundFont (tracks using it switch back to Grand Piano)"
+                  ><Trash2 size={11} /></button>
+                )}
+              </span>
+            ))}
+            <button
+              type="button"
+              className="vi-sf-add"
+              onClick={pickSoundfontFile}
+              disabled={sfBusy}
+              title="Upload a SoundFont 2 bank (.sf2) — every preset becomes playable"
+            >
+              {sfBusy ? <Loader2 size={12} className="spin" /> : <Upload size={12} />} Upload .sf2
+            </button>
+            <input
+              ref={sfInputRef}
+              type="file"
+              accept=".sf2,.sf3,audio/x-soundfont,application/octet-stream"
+              className="st-file-input"
+              onChange={onSoundfontPicked}
+              tabIndex={-1}
+              aria-hidden="true"
+            />
+          </div>
           <div className="vi-cards">
+            {(family === 'all' || family === 'synths') && !query.trim() && (() => {
+              const evo = getInstrument('evolution-one');
+              return (
+                <div className={`vi-featured ${activeIns.id === evo.id ? 'is-active' : ''}`}>
+                  <button type="button" className="vi-featured-main" onClick={() => pickCard(evo)} title="Load the flagship Evolution One polysynth">
+                    <span className="vi-featured-icon"><Star size={14} /></span>
+                    <span className="vi-featured-text">
+                      <strong>Evolution One <em>Flagship</em></strong>
+                      <small>5-voice morphing unison · sub · FM bite · dual filter</small>
+                    </span>
+                    {activeIns.id === evo.id && <span className="vi-card-on">On</span>}
+                  </button>
+                  <button
+                    type="button"
+                    className="vi-card-add"
+                    onClick={() => onAddInstrumentTrack?.(evo.id)}
+                    title="New instrument track with Evolution One"
+                    aria-label="Add Evolution One as a new instrument track"
+                  ><Plus size={13} /></button>
+                </div>
+              );
+            })()}
             {results.map((ins) => (
               <div
                 key={ins.id}

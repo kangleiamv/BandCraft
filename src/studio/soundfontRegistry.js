@@ -90,8 +90,9 @@ export function registerSoundfont(asset) {
 }
 
 export function unregisterSoundfont(assetId) {
-  assets.delete(assetId);
+  const had = assets.delete(assetId);
   for (const key of [...instruments.keys()]) if (key.startsWith(`sf2:${assetId}:`)) instruments.delete(key);
+  if (had) for (const fn of listeners) { try { fn(null); } catch { /* noop */ } }
 }
 
 export function getSoundfontAsset(assetId) {

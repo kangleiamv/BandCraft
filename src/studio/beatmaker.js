@@ -1,9 +1,53 @@
 /**
  * Beat Maker engine.
- * A 16-step-per-bar pattern sequencer whose 8 instrument rows are synthesized
- * with Web Audio and offline-rendered to a real stereo AudioBuffer.
+ * A step sequencer (1/16, 1/8, 1/8 triplet and 1/16 triplet grids, swing, and
+ * per-row custom samples) whose 8 instrument rows are synthesized with Web
+ * Audio — or played from your own decoded samples — and offline-rendered to a
+ * real stereo AudioBuffer.
  */
 import { midiToFreq } from './audio.js';
+
+export const SUBDIVISIONS = [
+  { id: '16', label: '1/16', name: 'Sixteenths', stepsPerBeat: 4, stepsPerBar: 16 },
+  { id: '8', label: '1/8', name: 'Eighths', stepsPerBeat: 2, stepsPerBar: 8 },
+  { id: '8t', label: '1/8T', name: 'Eighth triplets', stepsPerBeat: 3, stepsPerBar: 12 },
+  { id: '16t', label: '1/16T', name: 'Sixteenth triplets', stepsPerBeat: 6, stepsPerBar: 24 },
+];
+export const MAX_SWING = 75;
+
+export function getSubdivision(id) {
+  return SUBDIVISIONS.find((s) => s.id === id) || SUBDIVISIONS[0];
+}
+
+export function clampSwing(v, gridId = '16') {
+  const n = Math.max(0, Math.min(MAX_SWING, Math.round(Number(v) || 0)));
+  // Triplet grids already divide the beat in three — swing only applies to even grids.
+  return getSubdivision(gridId).stepsPerBeat % 2 === 0 ? n : 0;
+}
+
+export function patternGrid(pattern) {
+  return getSubdivision(pattern?.grid);
+}
+
+export function patternStepsPerBar(pattern) {
+  return patternGrid(pattern).stepsPerBar;
+}
+
+export function patternTotalSteps(pattern) {
+  const bars = [1, 2, 4, 8].includes(Number(pattern?.bars)) ? Number(pattern.bars) : 1;
+  return bars * patternStepsPerBar(pattern);
+}
+
+/** Seconds per step for a BPM + grid (grid id, e.g. '16' or '8t'). */
+export function gridStepDur(bpm, gridId = '16') {
+  const safeBpm = Math.min(240, Math.max(40, Number(bpm) || 92));
+  return 60 / safeBpm / getSubdivision(gridId).stepsPerBeat;
+}
+
+/** Loop length in seconds for a pattern at a tempo. */
+export function patternDuration(pattern, bpm) {
+  return patternTotalSteps(pattern) * gridStepDur(bpm, pattern?.grid || '16');
+}
 
 export const ROWS = [
   { id: 'kick', name: 'Kick', group: 'Drums', color: '#ff7a1a' },
@@ -87,11 +131,18 @@ export function getRoot(key) {
   return ROOTS.find((r) => r.id === key) || ROOTS[0];
 }
 
-/** Build a pattern from a kit preset, repeating the one-bar groove for N bars. */
-export function buildPattern(kitId = 'boombap', bars = 1, key = 'C') {
+const mapStep = (stepFrom16, stepsPerBar) => Math.min(stepsPerBar - 1, Math.max(0, Math.round((stepFrom16 * stepsPerBar) / 16)));
+
+/**
+ * Build a pattern from a kit preset, repeating the one-bar groove for N bars.
+ * opts: { grid: subdivision id, swing: 0..75, samples: { rowId: filename } }
+ */
+export function buildPattern(kitId = 'boombap', bars = 1, key = 'C', opts = {}) {
   const kit = getKit(kitId);
-  const barCount = [1, 2, 4].includes(Number(bars)) ? Number(bars) : 1;
-  const total = barCount * 16;
+  const barCount = [1, 2, 4, 8].includes(Number(bars)) ? Number(bars) : 1;
+  const grid = getSubdivision(opts.grid);
+  const stepsPerBar = grid.stepsPerBar;
+  const total = barCount * stepsPerBar;
   const rows = {};
   for (const row of ROWS) {
     const arr = new Array(total).fill(false);
@@ -99,24 +150,69 @@ export function buildPattern(kitId = 'boombap', bars = 1, key = 'C') {
     const alt = kit.alt?.[row.id] || [];
     const fill = kit.fill?.[row.id] || [];
     for (let b = 0; b < barCount; b++) {
-      for (const s of base) arr[b * 16 + s] = true;
-      if (b % 2 === 1) for (const s of alt) arr[b * 16 + s] = true;
-      if (b === barCount - 1 && barCount > 1) for (const s of fill) arr[b * 16 + s] = true;
+      for (const s of base) arr[b * stepsPerBar + mapStep(s, stepsPerBar)] = true;
+      if (b % 2 === 1) for (const s of alt) arr[b * stepsPerBar + mapStep(s, stepsPerBar)] = true;
+      if (b === barCount - 1 && barCount > 1) for (const s of fill) arr[b * stepsPerBar + mapStep(s, stepsPerBar)] = true;
     }
     rows[row.id] = arr;
   }
-  return { kitId: kit.id, bars: barCount, key: getRoot(key).id, rows };
+  const pattern = {
+    kitId: kit.id, bars: barCount, key: getRoot(key).id, grid: grid.id,
+    swing: clampSwing(opts.swing ?? 0, grid.id), rows,
+  };
+  if (opts.samples && typeof opts.samples === 'object') {
+    const names = {};
+    for (const row of ROWS) if (typeof opts.samples[row.id] === 'string' && opts.samples[row.id]) names[row.id] = opts.samples[row.id].slice(0, 80);
+    if (Object.keys(names).length) pattern.samples = names;
+  }
+  return pattern;
 }
 
 export function toggleStep(pattern, rowId, step) {
-  const rows = { ...pattern.rows, [rowId]: pattern.rows[rowId].map((v, i) => (i === step ? !v : v)) };
-  return { ...pattern, rows };
+  const total = patternTotalSteps(pattern);
+  const prev = Array.isArray(pattern.rows[rowId]) ? pattern.rows[rowId] : new Array(total).fill(false);
+  const base = new Array(total).fill(false);
+  for (let i = 0; i < total; i++) base[i] = Boolean(prev[i]);
+  if (step >= 0 && step < total) base[step] = !base[step];
+  return { ...pattern, rows: { ...pattern.rows, [rowId]: base } };
 }
 
 export function clearPattern(pattern) {
+  const total = patternTotalSteps(pattern);
   const rows = {};
-  for (const row of ROWS) rows[row.id] = new Array(pattern.bars * 16).fill(false);
+  for (const row of ROWS) rows[row.id] = new Array(total).fill(false);
   return { ...pattern, rows };
+}
+
+/** Resize a pattern to new bars/grid, zooming existing hits onto the new step grid. */
+export function resizePattern(pattern, nextBars, nextGrid) {
+  const barCount = [1, 2, 4, 8].includes(Number(nextBars)) ? Number(nextBars) : 1;
+  const grid = getSubdivision(nextGrid || pattern.grid);
+  const oldSpb = patternStepsPerBar(pattern);
+  const newSpb = grid.stepsPerBar;
+  const oldTotal = patternTotalSteps(pattern);
+  const total = barCount * newSpb;
+  const rows = {};
+  for (const row of ROWS) {
+    const prev = pattern.rows[row.id] || [];
+    const arr = new Array(total).fill(false);
+    for (let i = 0; i < total; i++) {
+      const bar = Math.floor(i / newSpb);
+      const inBar = i % newSpb;
+      const oldBar = bar % Math.max(1, Math.round(pattern.bars || 1));
+      if (oldSpb === newSpb) {
+        const oldIdx = oldBar * oldSpb + inBar;
+        arr[i] = oldIdx < oldTotal ? Boolean(prev[oldIdx]) : Boolean(prev[inBar + Math.floor(i / (pattern.bars * oldSpb)) * oldSpb]);
+      } else {
+        // Map this step's relative position in the bar back to the old grid.
+        const oldInBar = Math.min(oldSpb - 1, Math.round((inBar * oldSpb) / newSpb));
+        const near = [oldInBar, oldInBar - 1, oldInBar + 1].filter((x) => x >= 0 && x < oldSpb);
+        arr[i] = near.some((x) => Boolean(prev[oldBar * oldSpb + x]));
+      }
+    }
+    rows[row.id] = arr;
+  }
+  return { ...pattern, bars: barCount, grid: grid.id, swing: clampSwing(pattern.swing, grid.id), rows };
 }
 
 export function patternHitCount(pattern) {
@@ -129,15 +225,17 @@ export function patternHitCount(pattern) {
  * Render a pattern to a stereo AudioBuffer using OfflineAudioContext.
  * The returned clip includes a short tail so delay/release tails are not cut off.
  */
-export async function renderPattern(pattern, bpm = 92) {
+export async function renderPattern(pattern, bpm = 92, opts = {}) {
   const OfflineCtor = window.OfflineAudioContext || window.webkitOfflineAudioContext;
   if (!OfflineCtor) throw new Error('Offline rendering is not supported in this browser.');
   if (patternHitCount(pattern) === 0) throw new Error('Turn on at least one step in the grid first.');
   const safeBpm = Math.min(240, Math.max(40, Number(bpm) || 92));
-  const stepDur = 60 / safeBpm / 4;
-  const bars = pattern.bars || 1;
-  const totalSteps = bars * 16;
+  const grid = patternGrid(pattern);
+  const stepsPerBar = grid.stepsPerBar;
+  const stepDur = 60 / safeBpm / grid.stepsPerBeat;
+  const totalSteps = patternTotalSteps(pattern);
   const loopDur = totalSteps * stepDur;
+  const swingAmt = clampSwing(pattern.swing, grid.id) / 100;
   const tail = 1.5;
   const sampleRate = 44100;
   const frames = Math.ceil((loopDur + tail) * sampleRate);
@@ -391,36 +489,66 @@ export async function renderPattern(pattern, bpm = 92) {
     osc2.stop(t + dur + 0.12);
   };
 
+  /* --------------------------- Custom samples -------------------------- */
+  // User-uploaded samples replace the procedural voice on their row. They are
+  // decoded AudioBuffers supplied by Beat Maker (or a pattern's stored buffers).
+  const samples = {};
+  for (const row of ROWS) {
+    const buf = opts?.samples?.[row.id];
+    if (buf && typeof buf.getChannelData === 'function' && buf.length > 0) samples[row.id] = buf;
+  }
+  const playSample = (buf, t, vel = 1) => {
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const g = ctx.createGain();
+    g.gain.value = 0.92 * vel;
+    src.connect(g);
+    g.connect(master);
+    src.start(t);
+  };
+
   /* ------------------------------ Sequence ----------------------------- */
 
   const rows = pattern.rows;
   const root = getRoot(pattern.key).offset;
+  const idx16 = (s) => Math.min(15, Math.floor((s * 16) / stepsPerBar));
   for (let step = 0; step < totalSteps; step++) {
-    const t = step * stepDur;
-    const s = step % 16;
-    if (rows.kick?.[step]) kick(t, 1);
-    if (rows.snare?.[step]) snare(t, 0.95);
-    if (rows.clap?.[step]) clap(t, 0.95);
+    // Swing pushes every second step later (max 2/3 of a step at 75%).
+    const t = step * stepDur + (step % 2 === 1 ? stepDur * swingAmt * (2 / 3) : 0);
+    const s = step % stepsPerBar;
+    const m = idx16(s);
+    if (rows.kick?.[step]) { if (samples.kick) playSample(samples.kick, t, 1); else kick(t, 1); }
+    if (rows.snare?.[step]) { if (samples.snare) playSample(samples.snare, t, 0.95); else snare(t, 0.95); }
+    if (rows.clap?.[step]) { if (samples.clap) playSample(samples.clap, t, 0.95); else clap(t, 0.95); }
     if (rows.hat?.[step]) {
       // Alternate velocities a little so the hat groove breathes.
       const vel = s % 4 === 0 ? 0.92 : s % 2 === 0 ? 0.74 : 0.62;
-      hat(t, vel, false);
+      if (samples.hat) playSample(samples.hat, t, vel); else hat(t, vel, false);
     }
-    if (rows.openhat?.[step]) hat(t, 0.9, true);
+    if (rows.openhat?.[step]) { if (samples.openhat) playSample(samples.openhat, t, 0.9); else hat(t, 0.9, true); }
     if (rows.bass?.[step]) {
-      const deg = BASS_DEGREES[s];
-      const midi = 36 + root + MINOR[deg % 7];
-      bass(t, midi, Math.min(0.62, stepDur * 2.15));
+      if (samples.bass) playSample(samples.bass, t, 1);
+      else {
+        const deg = BASS_DEGREES[m];
+        const midi = 36 + root + MINOR[deg % 7];
+        bass(t, midi, Math.min(grid.stepsPerBeat >= 6 ? 0.34 : 0.62, stepDur * (grid.stepsPerBeat >= 6 ? 2.15 : 2.15)));
+      }
     }
     if (rows.keys?.[step]) {
-      const chord = CHORD_TABLE[CHORD_PICK[s]];
-      const notes = chord.map((di) => 60 + root + MINOR[di % 7] + 12 * Math.floor(di / 7));
-      keys(t, notes, Math.max(0.5, Math.min(1.15, stepDur * 4.2)));
+      if (samples.keys) playSample(samples.keys, t, 1);
+      else {
+        const chord = CHORD_TABLE[CHORD_PICK[m]];
+        const notes = chord.map((di) => 60 + root + MINOR[di % 7] + 12 * Math.floor(di / 7));
+        keys(t, notes, Math.max(0.5, Math.min(1.15, stepDur * 4.2)));
+      }
     }
     if (rows.pluck?.[step]) {
-      const deg = PLUCK_DEGREES[s];
-      const midi = 72 + root + MINOR[deg % 7];
-      pluck(t, midi, Math.max(0.14, Math.min(0.3, stepDur * 1.35)));
+      if (samples.pluck) playSample(samples.pluck, t, 1);
+      else {
+        const deg = PLUCK_DEGREES[m];
+        const midi = 72 + root + MINOR[deg % 7];
+        pluck(t, midi, Math.max(0.14, Math.min(0.3, stepDur * 1.35)));
+      }
     }
   }
 

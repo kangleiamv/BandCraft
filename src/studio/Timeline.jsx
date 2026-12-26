@@ -7,6 +7,7 @@ import { getInstrument } from './instrumentsCatalog.js';
 import {
   MAX_TRACKS, MIN_CLIP, TRACK_H, docContentEnd, round3, snapTime, timelineDurationFor, waveformPath,
 } from './model.js';
+import { normalizeTimeSignature } from './tempo.js';
 
 const EMPTY = [];
 
@@ -351,12 +352,21 @@ const TrackBar = React.memo(function TrackBar({
 /* ------------------------------------------------------------------ */
 
 const ClipBar = React.memo(function ClipBar({
-  clip, splitOk, onOpenMidi, onOpenVocalTune, onSplitClip, onDuplicateClip, onDeleteClip,
+  clip, splitOk, onOpenMidi, onOpenVocalTune, onOpenClipTools, onSplitClip, onDuplicateClip, onDeleteClip,
 }) {
   const isMidi = clip.kind === 'midi';
   return (
     <div className="st-clipbar" role="toolbar" aria-label="Selected clip actions">
       <span className="st-clipbar-name" title={clip.name}>{clip.name}</span>
+      <button
+        type="button"
+        className="st-cb-btn is-tools"
+        onClick={() => onOpenClipTools?.(clip)}
+        title={isMidi ? 'Clip info — MIDI clips open in the MIDI Editor' : 'Clip Tools — gain, time stretch, pitch shift, follow tempo, normalize & auto split'}
+        aria-label="Open Clip Tools"
+      >
+        <SlidersHorizontal size={14} /><span>Tools</span>
+      </button>
       {isMidi && (
         <button type="button" className="st-cb-btn is-midi" onClick={() => onOpenMidi?.(clip)} title="Open this clip in the MIDI Editor">
           <KeyboardMusic size={14} /><span>MIDI Editor</span>
@@ -393,7 +403,7 @@ export default function Timeline({
   autoPitchOpen, onSeek, onSelectClip, onSelectTrack, onAddTrack, onDeleteTrack, onRenameTrack,
   onToggleMute, onToggleSolo, onTrackVolume, onCommitClip, onDropFiles,
   onOpenEffects, onOpenBeatMaker, onOpenImport, onOpenRecord, onOpenMidi, onOpenInstruments,
-  onOpenAutoPitch, onOpenVocalTune, onSplitClip, onDuplicateClip, onDeleteClip,
+  onOpenAutoPitch, onOpenVocalTune, onOpenClipTools, onSplitClip, onDuplicateClip, onDeleteClip,
 }) {
   const scrollRef = useRef(null);
   const rulerRef = useRef(null);
@@ -425,7 +435,9 @@ export default function Timeline({
   const totalWidth = Math.max(320, timelineDuration * zoom);
   const bpm = doc.bpm || 92;
   const beatDur = 60 / bpm;
-  const barDur = beatDur * 4;
+  const timeSig = normalizeTimeSignature(doc.timeSignature);
+  const beatsPerBar = Math.max(1, timeSig.num * (4 / timeSig.den));
+  const barDur = beatDur * beatsPerBar;
 
   const clipsByTrack = useMemo(() => {
     const map = new Map();
@@ -843,6 +855,7 @@ export default function Timeline({
           splitOk={splitOk}
           onOpenMidi={onOpenMidi}
           onOpenVocalTune={onOpenVocalTune}
+          onOpenClipTools={onOpenClipTools}
           onSplitClip={onSplitClip}
           onDuplicateClip={onDuplicateClip}
           onDeleteClip={onDeleteClip}
