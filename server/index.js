@@ -4,7 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import {
-  db, tx, nowIso, DATA_DIR, AUDIO_DIR, IMAGE_DIR, SOUNDFONT_DIR,
+  db, tx, nowIso, dbStats, DATA_DIR, AUDIO_DIR, IMAGE_DIR, SOUNDFONT_DIR,
 } from './db.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -103,6 +103,44 @@ function createSession(userId, res) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Database-backed user preferences                                    */
+/* ------------------------------------------------------------------ */
+
+const DEFAULT_PREFERENCES = Object.freeze({ volume: 0.8, promoDismissed: false });
+
+function getPreferences(userId) {
+  const row = db.prepare('SELECT data FROM user_preferences WHERE user_id = ?').get(userId);
+  let raw = {};
+  try { raw = row ? JSON.parse(row.data) : {}; } catch { raw = {}; }
+  const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const volume = Number(r.volume);
+  return {
+    volume: Number.isFinite(volume) ? Math.round(clampNum(volume, 0, 1, DEFAULT_PREFERENCES.volume) * 1000) / 1000 : DEFAULT_PREFERENCES.volume,
+    promoDismissed: Boolean(r.promoDismissed),
+  };
+}
+
+function savePreferences(userId, patch) {
+  const b = patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {};
+  const next = { ...getPreferences(userId) };
+  if (b.volume !== undefined) {
+    const volume = Number(b.volume);
+    if (!Number.isFinite(volume) || volume < 0 || volume > 1) fail(400, 'Volume must be a number between 0 and 1.');
+    next.volume = Math.round(volume * 1000) / 1000;
+  }
+  if (b.promoDismissed !== undefined) {
+    if (typeof b.promoDismissed !== 'boolean') fail(400, 'promoDismissed must be true or false.');
+    next.promoDismissed = b.promoDismissed;
+  }
+  db.prepare(`INSERT INTO user_preferences (user_id, data, updated_at) VALUES (?,?,?)
+              ON CONFLICT(user_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`)
+    .run(userId, JSON.stringify(next), nowIso());
+  return next;
+}
+
+const authResponse = (user) => ({ user: publicUser(user), preferences: getPreferences(user.id) });
+
+/* ------------------------------------------------------------------ */
 /* Request context                                                     */
 /* ------------------------------------------------------------------ */
 
@@ -129,6 +167,25 @@ function requireAuth(req, res, next) {
   if (!req.user) return next(new HttpError(401, 'Please log in to continue.'));
   next();
 }
+
+app.get('/api/health', (req, res) => {
+  try {
+    const info = dbStats();
+    res.json({
+      ok: true,
+      service: 'BandCraft',
+      database: {
+        engine: info.engine,
+        schemaVersion: info.schemaVersion,
+        tables: info.tables.length,
+        sizeBytes: info.sizeBytes,
+      },
+      uptime: Math.round(process.uptime()),
+    });
+  } catch {
+    res.status(503).json({ ok: false, service: 'BandCraft', database: { engine: 'sqlite', ok: false } });
+  }
+});
 
 /* ------------------------------------------------------------------ */
 /* Raw upload routes (must be mounted before JSON parser)              */
@@ -351,7 +408,7 @@ function getUserRow(username) {
 /* ------------------------------------------------------------------ */
 
 app.get('/api/auth/me', (req, res) => {
-  res.json({ user: publicUser(req.user) });
+  res.json({ user: publicUser(req.user), preferences: req.user ? getPreferences(req.user.id) : null });
 });
 
 app.post('/api/auth/register', (req, res) => {
@@ -373,7 +430,7 @@ app.post('/api/auth/register', (req, res) => {
               VALUES (?,?,?,?,?,?,?)`).run(id, username, email, hashPassword(password), displayName || username, colorFor(username), createdAt);
   createSession(id, res);
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
-  res.status(201).json({ user: publicUser(user) });
+  res.status(201).json(authResponse(user));
 });
 
 app.post('/api/auth/login', (req, res) => {
@@ -383,7 +440,7 @@ app.post('/api/auth/login', (req, res) => {
   const user = db.prepare('SELECT * FROM users WHERE username = ? OR email = ?').get(login, login);
   if (!user || !verifyPassword(password, user.password_hash)) fail(401, 'Incorrect username, email or password.');
   createSession(user.id, res);
-  res.json({ user: publicUser(user) });
+  res.json(authResponse(user));
 });
 
 app.post('/api/auth/logout', (req, res) => {
@@ -409,6 +466,14 @@ app.patch('/api/auth/profile', requireAuth, (req, res) => {
     .run(displayName, bio, location, avatarColor, avatarUrl, req.user.id);
   const fresh = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
   res.json({ user: publicUser(fresh) });
+});
+
+app.get('/api/me/preferences', requireAuth, (req, res) => {
+  res.json({ preferences: getPreferences(req.user.id) });
+});
+
+app.patch('/api/me/preferences', requireAuth, (req, res) => {
+  res.json({ preferences: savePreferences(req.user.id, req.body) });
 });
 
 /* ------------------------------------------------------------------ */

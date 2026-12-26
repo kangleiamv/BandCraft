@@ -24,7 +24,7 @@ const SERVICES = [
 ];
 
 export default function TopBar() {
-  const { user, logout } = useAuth();
+  const { user, logout, preferences, updatePreferences } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
   const [q, setQ] = useState('');
@@ -34,9 +34,22 @@ export default function TopBar() {
   const [bannerOpen, setBannerOpen] = useState(() => {
     try { return localStorage.getItem('bl_promo_dismissed') !== '1'; } catch { return true; }
   });
+  const bannerPrefSynced = useRef(false);
   const menuRef = useRef(null);
   const appsRef = useRef(null);
   const wrapRef = useRef(null);
+
+  // Adopt the account's database-backed banner preference once per sign-in.
+  useEffect(() => {
+    if (!user) { bannerPrefSynced.current = false; return; }
+    if (!preferences || bannerPrefSynced.current) return;
+    bannerPrefSynced.current = true;
+    setBannerOpen(!preferences.promoDismissed);
+    try {
+      if (preferences.promoDismissed) localStorage.setItem('bl_promo_dismissed', '1');
+      else localStorage.removeItem('bl_promo_dismissed');
+    } catch { /* noop */ }
+  }, [user, preferences]);
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -87,6 +100,7 @@ export default function TopBar() {
   const dismissBanner = () => {
     setBannerOpen(false);
     try { localStorage.setItem('bl_promo_dismissed', '1'); } catch {}
+    if (user) updatePreferences({ promoDismissed: true });
   };
   const handleLogout = async () => {
     await logout();

@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { useToast } from './ToastContext.jsx';
+import { useAuth } from './AuthContext.jsx';
 
 const PlayerContext = createContext(null);
 
@@ -13,6 +14,7 @@ const readVolume = () => {
 
 export function PlayerProvider({ children }) {
   const { toast } = useToast();
+  const { user, preferences, updatePreferences } = useAuth();
   const [queue, setQueue] = useState([]);
   const [index, setIndex] = useState(-1);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -28,11 +30,28 @@ export function PlayerProvider({ children }) {
   const durationRef = useRef(duration);
   const countedRef = useRef(new Set());
   const currentIdRef = useRef(null);
+  const volumePrefSynced = useRef(false);
+  const volumeSaveTimer = useRef(null);
 
   useEffect(() => { queueRef.current = queue; }, [queue]);
   useEffect(() => { indexRef.current = index; }, [index]);
   useEffect(() => { durationRef.current = duration; }, [duration]);
   useEffect(() => { volumeRef.current = volume; }, [volume]);
+
+  // Adopt the account's SQLite-backed volume once per sign-in.
+  useEffect(() => {
+    if (!user) { volumePrefSynced.current = false; return; }
+    if (!preferences || volumePrefSynced.current) return;
+    volumePrefSynced.current = true;
+    const vol = Math.max(0, Math.min(1, Number(preferences.volume)));
+    if (!Number.isFinite(vol)) return;
+    setVolumeState(vol);
+    volumeRef.current = vol;
+    if (audioRef.current) audioRef.current.volume = vol;
+    try { localStorage.setItem('bl_volume', String(vol)); } catch { /* noop */ }
+  }, [user, preferences]);
+
+  useEffect(() => () => { if (volumeSaveTimer.current) clearTimeout(volumeSaveTimer.current); }, []);
 
   const current = index >= 0 && index < queue.length ? queue[index] : null;
   const currentId = current?.id || null;
@@ -193,7 +212,14 @@ export function PlayerProvider({ children }) {
     volumeRef.current = vol;
     if (audioRef.current) audioRef.current.volume = vol;
     try { localStorage.setItem('bl_volume', String(vol)); } catch {}
-  }, []);
+    if (user) {
+      if (volumeSaveTimer.current) clearTimeout(volumeSaveTimer.current);
+      volumeSaveTimer.current = setTimeout(() => {
+        volumeSaveTimer.current = null;
+        updatePreferences({ volume: vol });
+      }, 250);
+    }
+  }, [user, updatePreferences]);
 
   const updateTrack = useCallback((trackId, patch) => {
     setQueue((q) => q.map((t) => (t.id === trackId ? { ...t, ...patch } : t)));

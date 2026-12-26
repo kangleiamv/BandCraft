@@ -11,144 +11,42 @@ export const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
 export const AUDIO_DIR = path.join(UPLOAD_DIR, 'audio');
 export const IMAGE_DIR = path.join(UPLOAD_DIR, 'images');
 export const SOUNDFONT_DIR = path.join(UPLOAD_DIR, 'soundfonts');
+export const DB_FILE_NAME = 'bandlab.sqlite';
+export const DB_PATH = path.join(DATA_DIR, DB_FILE_NAME);
+export const SCHEMA_VERSION = 1;
 fs.mkdirSync(AUDIO_DIR, { recursive: true });
 fs.mkdirSync(IMAGE_DIR, { recursive: true });
 fs.mkdirSync(SOUNDFONT_DIR, { recursive: true });
 
-export const db = new DatabaseSync(path.join(DATA_DIR, 'bandlab.sqlite'));
+export const db = new DatabaseSync(DB_PATH);
 db.exec(`
   PRAGMA journal_mode = WAL;
   PRAGMA foreign_keys = ON;
   PRAGMA busy_timeout = 4000;
-
-  CREATE TABLE IF NOT EXISTS users (
-    id TEXT PRIMARY KEY,
-    username TEXT NOT NULL UNIQUE,
-    email TEXT NOT NULL UNIQUE,
-    password_hash TEXT NOT NULL,
-    display_name TEXT NOT NULL,
-    bio TEXT NOT NULL DEFAULT '',
-    location TEXT NOT NULL DEFAULT '',
-    avatar_color TEXT NOT NULL DEFAULT '#3b82f6',
-    avatar_url TEXT,
-    created_at TEXT NOT NULL
-  );
-
-  CREATE TABLE IF NOT EXISTS sessions (
-    token TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    expires_at INTEGER NOT NULL,
-    created_at TEXT NOT NULL
-  );
-
-  CREATE TABLE IF NOT EXISTS projects (
-    id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    title TEXT NOT NULL,
-    data TEXT NOT NULL,
-    forked_from TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-  );
-
-  CREATE TABLE IF NOT EXISTS audio_assets (
-    id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    url TEXT NOT NULL,
-    duration REAL NOT NULL DEFAULT 0,
-    mime TEXT NOT NULL,
-    size INTEGER NOT NULL,
-    kind TEXT NOT NULL DEFAULT 'clip',
-    original_name TEXT,
-    created_at TEXT NOT NULL
-  );
-
-  CREATE TABLE IF NOT EXISTS tracks (
-    id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    project_id TEXT UNIQUE REFERENCES projects(id) ON DELETE SET NULL,
-    title TEXT NOT NULL,
-    description TEXT NOT NULL DEFAULT '',
-    genre TEXT NOT NULL DEFAULT 'Other',
-    tags TEXT NOT NULL DEFAULT '[]',
-    audio_url TEXT NOT NULL,
-    duration REAL NOT NULL DEFAULT 0,
-    cover_color TEXT,
-    plays INTEGER NOT NULL DEFAULT 0,
-    forked_from TEXT,
-    published_at TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-  );
-
-  CREATE TABLE IF NOT EXISTS likes (
-    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
-    created_at TEXT NOT NULL,
-    PRIMARY KEY (user_id, track_id)
-  );
-
-  CREATE TABLE IF NOT EXISTS comments (
-    id TEXT PRIMARY KEY,
-    track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
-    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    body TEXT NOT NULL,
-    created_at TEXT NOT NULL
-  );
-
-  CREATE TABLE IF NOT EXISTS follows (
-    follower_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    following_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    created_at TEXT NOT NULL,
-    PRIMARY KEY (follower_id, following_id)
-  );
-
-  CREATE TABLE IF NOT EXISTS posts (
-    id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    body TEXT NOT NULL DEFAULT '',
-    track_id TEXT REFERENCES tracks(id) ON DELETE SET NULL,
-    created_at TEXT NOT NULL
-  );
-
-  CREATE TABLE IF NOT EXISTS post_likes (
-    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    post_id TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
-    created_at TEXT NOT NULL,
-    PRIMARY KEY (user_id, post_id)
-  );
-
-  CREATE TABLE IF NOT EXISTS notifications (
-    id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    actor_id TEXT REFERENCES users(id) ON DELETE CASCADE,
-    type TEXT NOT NULL,
-    track_id TEXT,
-    post_id TEXT,
-    comment_id TEXT,
-    read INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL
-  );
-
-  CREATE TABLE IF NOT EXISTS songtree_nodes (
-    id TEXT PRIMARY KEY,
-    track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
-    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    parent_id TEXT REFERENCES songtree_nodes(id) ON DELETE CASCADE,
-    body TEXT NOT NULL DEFAULT '',
-    audio_url TEXT,
-    created_at TEXT NOT NULL
-  );
-
-  CREATE INDEX IF NOT EXISTS idx_tracks_user ON tracks(user_id);
-  CREATE INDEX IF NOT EXISTS idx_tracks_published ON tracks(published_at);
-  CREATE INDEX IF NOT EXISTS idx_comments_track ON comments(track_id);
-  CREATE INDEX IF NOT EXISTS idx_posts_created ON posts(created_at);
-  CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, read);
-  CREATE INDEX IF NOT EXISTS idx_projects_user ON projects(user_id, updated_at);
-  CREATE INDEX IF NOT EXISTS idx_songtree_track ON songtree_nodes(track_id, created_at);
-  CREATE INDEX IF NOT EXISTS idx_songtree_parent ON songtree_nodes(parent_id);
 `);
+
+// Versioned schema is loaded from schema.sql on every boot. All statements are
+// idempotent, so existing data directories upgrade in place without losing rows.
+const schemaSql = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8');
+db.exec(schemaSql);
+db.prepare('INSERT OR IGNORE INTO schema_migrations (version, name, applied_at) VALUES (?,?,?)')
+  .run(SCHEMA_VERSION, 'baseline', new Date().toISOString());
+
+export function dbStats() {
+  const tables = db.prepare(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+  ).all().map((r) => r.name);
+  const counts = {};
+  for (const name of tables) {
+    counts[name] = db.prepare(`SELECT COUNT(*) AS n FROM "${name.replaceAll('"', '""')}"`).get().n;
+  }
+  let sizeBytes = 0;
+  for (const suffix of ['', '-wal', '-shm']) {
+    try { sizeBytes += fs.statSync(DB_PATH + suffix).size; } catch { /* not created yet */ }
+  }
+  const schemaVersion = db.prepare('SELECT COALESCE(MAX(version), 0) AS v FROM schema_migrations').get().v;
+  return { path: DB_PATH, engine: 'sqlite', schemaVersion, tables, counts, sizeBytes };
+}
 
 export function tx(fn) {
   db.exec('BEGIN IMMEDIATE');

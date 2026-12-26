@@ -5,7 +5,8 @@
  * Run with: pnpm test:api
  */
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -268,6 +269,54 @@ try {
     eq((await maya.patch('/api/auth/profile', { avatarUrl: '/etc/passwd' })).status, 400, 'unsafe avatar URL rejected');
     r = await maya.req('POST', '/api/avatar', { raw: Buffer.from('not an image at all'), headers: { 'Content-Type': 'image/png' } });
     eq(r.status, 400, 'non-image avatar rejected');
+  }
+
+  /* ---------------- database health, preferences, backup CLI ---------------- */
+  {
+    let r = await anon.get('/api/health');
+    eq(r.status, 200, 'health responds without auth');
+    ok('health reports the SQLite database', r.data.ok === true && r.data.service === 'BandCraft' && r.data.database.engine === 'sqlite' && r.data.database.schemaVersion === 1 && r.data.database.tables >= 14 && r.data.database.sizeBytes > 0);
+    ok('SQLite database file exists in the data directory', fs.existsSync(path.join(dataDir, 'bandlab.sqlite')));
+
+    r = await anon.get('/api/me/preferences');
+    eq(r.status, 401, 'preferences require auth');
+    r = await anon.patch('/api/me/preferences', { volume: 0.5 });
+    eq(r.status, 401, 'preference updates require auth');
+
+    r = await maya.get('/api/me/preferences');
+    eq(r.status, 200, 'preferences readable');
+    eq(r.data.preferences, { volume: 0.8, promoDismissed: false }, 'default preferences returned');
+    r = await maya.patch('/api/me/preferences', { volume: 0.42, promoDismissed: true });
+    eq(r.status, 200, 'preferences updated');
+    eq(r.data.preferences, { volume: 0.42, promoDismissed: true }, 'preference values returned');
+    r = await maya.patch('/api/me/preferences', { volume: 2 });
+    eq(r.status, 400, 'out-of-range volume rejected');
+    r = await maya.patch('/api/me/preferences', { promoDismissed: 'yes' });
+    eq(r.status, 400, 'non-boolean promo flag rejected');
+    r = await maya.get('/api/auth/me');
+    eq(r.data.preferences, { volume: 0.42, promoDismissed: true }, 'auth/me includes stored preferences');
+
+    const prefClient = new Client(base);
+    r = await prefClient.post('/api/auth/login', { login: 'mayamakesbeats', password: 'password123' });
+    eq(r.status, 200, 'preference login works');
+    eq(r.data.preferences, { volume: 0.42, promoDismissed: true }, 'login response carries stored preferences');
+    r = await prefClient.get('/api/me/preferences');
+    eq(r.data.preferences.volume, 0.42, 'preferences persist in SQLite across sessions');
+
+    const infoOut = execFileSync(process.execPath, ['scripts/db.mjs', 'info', '--data-dir', dataDir], { cwd: ROOT, encoding: 'utf8' });
+    ok('db:info reports schema and tables', infoOut.includes('Schema version: 1') && infoOut.includes('user_preferences') && infoOut.includes('projects'));
+    const checkOut = execFileSync(process.execPath, ['scripts/db.mjs', 'check', '--data-dir', dataDir], { cwd: ROOT, encoding: 'utf8' });
+    ok('db:check passes integrity and foreign keys', checkOut.includes('OK:') && checkOut.includes('passed integrity and foreign-key checks'));
+    const backupPath = path.join(dataDir, 'test-backup.sqlite');
+    const backupOut = execFileSync(process.execPath, ['scripts/db.mjs', 'backup', backupPath, '--data-dir', dataDir], { cwd: ROOT, encoding: 'utf8' });
+    ok('db:backup writes a verified snapshot', backupOut.includes(backupPath) && fs.existsSync(backupPath));
+    const backupDb = new DatabaseSync(backupPath, { readOnly: true });
+    let backupUsers = 0; let backupPrefs = null;
+    try {
+      backupUsers = backupDb.prepare('SELECT COUNT(*) AS n FROM users').get().n;
+      backupPrefs = backupDb.prepare('SELECT data FROM user_preferences').get();
+    } finally { backupDb.close(); }
+    ok('backup contains accounts and preference rows', backupUsers >= 3 && Boolean(backupPrefs) && JSON.parse(backupPrefs.data).volume === 0.42);
   }
 
   /* ---------------- projects + raw audio ---------------- */

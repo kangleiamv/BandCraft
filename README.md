@@ -34,6 +34,20 @@ Requirements: Node 26 + pnpm (uses the built-in `node:sqlite` module; no native 
 | `PORT`        | `8788`             | HTTP port for `server/index.js`                    |
 | `BL_DATA_DIR` | `server/data`      | Where SQLite + uploaded audio, images and SoundFonts are written |
 
+## Database
+
+All persistent state lives in SQLite via Node's built-in `node:sqlite` (`server/data/bandlab.sqlite`, or `$BL_DATA_DIR/bandlab.sqlite`). The schema lives in `server/schema.sql` (version 1) and is applied idempotently on boot, so existing data directories upgrade in place without losing rows. WAL mode, foreign keys and a busy timeout are enabled. Tables: `users`, `sessions`, `user_preferences`, `projects`, `audio_assets`, `tracks`, `likes`, `comments`, `follows`, `posts`, `post_likes`, `notifications`, `songtree_nodes` and `schema_migrations`.
+
+Account data, projects, published tracks, social graph, Songtree and per-user UI preferences (player volume, dismissed promo) are stored in SQLite; uploads live under `data/uploads`. Guests fall back to localStorage for UI preferences, and signed-in accounts sync them through `GET/PATCH /api/me/preferences`.
+
+```bash
+pnpm db:info      # schema version, file size, row count per table
+pnpm db:check     # integrity_check + foreign_key_check
+pnpm db:backup    # consistent online snapshot (VACUUM INTO) in data/backups/
+```
+
+Every command accepts `--data-dir <dir>` (or honours `BL_DATA_DIR`) and `--json`; `backup` accepts an optional destination file. `GET /api/health` reports database engine, schema version, table count and size.
+
 ## What is real
 
 - **Accounts** — signup, login, logout, 30-day HTTP-only session cookie, scrypt-hashed passwords, profile editing (name, bio, location, avatar color, uploaded avatar image).
@@ -78,7 +92,7 @@ Requirements: Node 26 + pnpm (uses the built-in `node:sqlite` module; no native 
 - **Localization** — Studio primary chrome/labels localized in **8 languages** (English, Español, Português, Français, Deutsch, 日本語, 한국어, 中文), selectable from More tools or Audio Settings and saved in project settings.
 - **Recording & audio settings** — real microphone capture with MediaRecorder/Web Audio, live input level meter, input-device enumeration/refresh, monitoring, count-in (1+ bars), punch-in/punch-out with automatic stop, 3-minute limit, AutoPitch monitor path and upload of the take into the project. Physical USB/multi-channel interfaces and multi-track simultaneous capture depend on browser/OS Web Audio capabilities; device lists are real when exposed by the browser.
 - **Publishing & community** — publish a mixdown with title, genre, tags, description, cover art and optional auto-post; update an existing published track; delete. Hot Now / Fresh Drops / Most Played discover feed, community feed (posts, hashtags, track attachments, likes, delete, Latest/Following), Explore search, track pages (play counts, likes, comments, remix/fork, Songtree), artist profiles, Library, Notifications and a global player dock.
-- **Backend** — Express 5 + `node:sqlite`, file-backed uploads, WAV validation, SoundFont validation, SQLite foreign keys/cascades, 775-assertion end-to-end API suite (`pnpm test:api`, including Honeydew catalog, encoding, kernel and note-effect checks).
+- **Backend** — Express 5 + `node:sqlite`, file-backed uploads, WAV validation, SoundFont validation, SQLite foreign keys/cascades, schema-level migration tracking, database health/backup tooling, 829-assertion end-to-end API suite (`pnpm test:api`, including Honeydew catalog, encoding, kernel and note-effect checks).
 
 ### How audio works without ffmpeg
 
@@ -120,7 +134,7 @@ Requirements: Node 26 + pnpm (uses the built-in `node:sqlite` module; no native 
 
 All routes live in `server/index.js`; JSON in/out, auth via `bl_session` cookie.
 
-- **Auth** `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`, `PATCH /api/auth/profile`, `POST /api/avatar`
+- **Auth** `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`, `PATCH /api/auth/profile`, `POST /api/avatar`, `GET/PATCH /api/me/preferences`
 - **Uploads** `POST /api/audio` (raw WAV body; headers `X-File-Name`, `X-Kind: mix|clip`, `X-Duration`), `POST /api/soundfonts` (raw `.sf2` body, max 32 MB)
 - **Projects** `GET/POST /api/projects`, `GET/PATCH/DELETE /api/projects/:id`
 - **Tracks** `GET /api/tracks`, `GET /api/tracks/:id`, `POST /api/tracks`, `DELETE /api/tracks/:id`, `POST /api/tracks/:id/play|like|fork|comments`, `GET /api/tracks/:id/comments`, `DELETE /api/tracks/:id/like`, `DELETE /api/comments/:id`
@@ -128,16 +142,19 @@ All routes live in `server/index.js`; JSON in/out, auth via `bl_session` cookie.
 - **Feed** `GET /api/feed?tab=latest|following`, `POST /api/posts`, `DELETE /api/posts/:id`, `POST/DELETE /api/posts/:id/like`
 - **Social** `GET /api/users/suggestions`, `GET /api/users/:username`, `POST/DELETE /api/users/:username/follow`
 - **Activity** `GET /api/notifications`, `POST /api/notifications/read`
-- **Discovery** `GET /api/search?q=&genre=`, `GET /api/meta`, `GET /api/me/likes`
+- **Discovery** `GET /api/search?q=&genre=`, `GET /api/meta`, `GET /api/me/likes`, `GET /api/health`
 
 ## Project layout
 
 ```
 server/
   index.js        Express app: validation, auth, uploads, Songtree, all API routes, SPA fallback
-  db.js           SQLite schema (users, sessions, projects, assets, tracks, likes,
-                  comments, follows, posts, post_likes, notifications, songtree_nodes) + helpers
+  schema.sql      SQLite schema (users, sessions, user_preferences, projects, assets, tracks,
+                  likes, comments, follows, posts, post_likes, notifications, songtree_nodes)
+  db.js           Opens SQLite, applies schema.sql, tracks schema version, dbStats helper
   data/           Created at runtime — SQLite DB + uploads (not shipped)
+scripts/
+  db.mjs          db:info / db:check / db:backup CLI (honours BL_DATA_DIR)
 src/
   pages/          Landing, Auth, Discover, Feed, Explore, Library, Track, Profile,
                   Notifications, Services, StudioStart/StudioPage
@@ -177,7 +194,7 @@ src/
   hooks/          usePageTitle
   styles/         theme.css + social/studio/studio-effects/studio-instruments/studio-vocaltune/studio-modals/studio-advanced
 tests/
-  api.test.mjs        Isolated end-to-end API suite (775 assertions, `pnpm test:api`)
+  api.test.mjs        Isolated end-to-end API suite (829 assertions, `pnpm test:api`)
   flac.test.mjs       FLAC encoder round-trip checks + in-test decoder (`node tests/flac.test.mjs`)
   keydetect.test.mjs  Key detection checks mirroring Honeydew's analysis::key tests (`node tests/keydetect.test.mjs`)
 ```
