@@ -34,7 +34,7 @@ BandCraft is a browser multitrack studio, a social music community and a real ba
 
 **BandCraft is an unfinished work in progress.** It is a local-first, self-hosted prototype that already runs real music-production workflows end to end, but it is not production-hardened and several planned areas are still incomplete.
 
-**Current release:** [`v0.01.beta`](https://github.com/kangleiamv/bandcraft/releases/tag/v0.01.beta) — the first beta snapshot.
+**Current release:** [`v0.01.beta`](https://github.com/kangleiamv/BandCraft/releases/tag/v0.01.beta) — the first beta snapshot.
 
 **Working today**
 
