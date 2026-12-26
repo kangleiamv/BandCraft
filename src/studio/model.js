@@ -460,40 +460,62 @@ export function isAudibleTrack(track, anySolo) {
 
 const pathCache = new WeakMap();
 
-function buildWavePath(peaks, bars, w, h) {
+/**
+ * Continuous mirrored waveform envelope from real peak buckets in a 240x40 viewBox
+ * (stretch with preserveAspectRatio=none). Every stored peak is used — no bar cap —
+ * so long/zoomed clips stay a smooth audio graph instead of giant blocks.
+ */
+function buildWavePath(peaks, maxPoints, w = 240, h = 40) {
   if (!Array.isArray(peaks) || peaks.length === 0) return '';
   let max = 0;
   for (let i = 0; i < peaks.length; i++) if (peaks[i] > max) max = peaks[i];
   if (max <= 0.0001) max = 1;
-  const n = Math.max(8, Math.floor(bars));
-  const bw = w / n;
-  const barW = Math.max(0.9, bw * 0.62);
-  let d = '';
+  const srcLen = peaks.length;
+  const cap = Math.floor(maxPoints || 0);
+  const n = Math.max(2, Math.min(srcLen, cap >= 8 ? cap : srcLen));
+  const mid = h / 2;
+  const half = (h - 2.4) / 2;
+  const minHalf = 0.35;
+  let top = '';
+  let bottom = '';
   for (let i = 0; i < n; i++) {
-    const a = Math.floor((i * peaks.length) / n);
-    const b = Math.max(a + 1, Math.floor(((i + 1) * peaks.length) / n));
-    let m = 0;
-    for (let j = a; j < b && j < peaks.length; j++) if (peaks[j] > m) m = peaks[j];
-    const amp = Math.max(0.05, Math.min(1, m / max));
-    const bh = Math.max(1.4, amp * (h - 2.4));
-    const y = (h - bh) / 2;
-    const x = i * bw + (bw - barW) / 2;
-    d += `M${x.toFixed(2)} ${y.toFixed(2)}h${barW.toFixed(2)}v${bh.toFixed(2)}h${(-barW).toFixed(2)}z`;
+    let v;
+    if (n === srcLen) v = peaks[i];
+    else {
+      // Downsample by taking the real max of the covered buckets so peaks stay visible.
+      const a = Math.floor((i * srcLen) / n);
+      const b = Math.max(a + 1, Math.floor(((i + 1) * srcLen) / n));
+      v = 0;
+      for (let j = a; j < b && j < srcLen; j++) if (peaks[j] > v) v = peaks[j];
+    }
+    const t = n === 1 ? 0.5 : i / (n - 1);
+    const x = t * w;
+    const amp = Math.min(1, Math.max(0, v / max));
+    const bh = Math.max(minHalf, amp * half);
+    const xt = x.toFixed(2);
+    if (i === 0) {
+      top = `M${xt} ${(mid - bh).toFixed(2)}`;
+      bottom = `L${xt} ${(mid + bh).toFixed(2)}`;
+    } else {
+      top += `L${xt} ${(mid - bh).toFixed(2)}`;
+      bottom = `L${xt} ${(mid + bh).toFixed(2)}` + bottom;
+    }
   }
-  return d;
+  // bottom was built right-to-left by prepending, so it starts at the last peak.
+  return `${top}${bottom}Z`;
 }
 
-/** Cached SVG path of vertical waveform bars in a 240x40 viewBox (stretch with preserveAspectRatio=none). */
-export function waveformPath(peaks, bars = 120) {
-  const b = Math.max(8, Math.floor(bars));
+/** Cached SVG path of a continuous mirrored waveform in a 240x40 viewBox. */
+export function waveformPath(peaks, maxPoints = 0) {
+  const cap = Math.max(0, Math.floor(Number(maxPoints) || 0));
   if (peaks && typeof peaks === 'object') {
     const hit = pathCache.get(peaks);
-    if (hit && hit.bars === b) return hit.d;
-    const d = buildWavePath(peaks, b, 240, 40);
-    pathCache.set(peaks, { bars: b, d });
+    if (hit && hit.cap === cap) return hit.d;
+    const d = buildWavePath(peaks, cap, 240, 40);
+    pathCache.set(peaks, { cap, d });
     return d;
   }
-  return buildWavePath(peaks, b, 240, 40);
+  return buildWavePath(peaks, cap, 240, 40);
 }
 
 /* ------------------------------------------------------------------ */

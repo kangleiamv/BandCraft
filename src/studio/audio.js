@@ -42,6 +42,14 @@ export async function resumeAudio() {
 
 const resolvedBuffers = new Map();
 const pendingBuffers = new Map();
+const detailPeaksCache = new WeakMap();
+
+function announceBuffer(url, buffer) {
+  if (typeof window === 'undefined' || !url) return;
+  try {
+    window.dispatchEvent(new CustomEvent('bandcraft:buffer', { detail: { url, buffer } }));
+  } catch { /* custom events unavailable */ }
+}
 
 export function peekBuffer(url) {
   return resolvedBuffers.get(url) || null;
@@ -51,6 +59,18 @@ export function cacheBuffer(url, buffer) {
   if (!url || !buffer) return;
   resolvedBuffers.set(url, buffer);
   pendingBuffers.set(url, Promise.resolve(buffer));
+  announceBuffer(url, buffer);
+}
+
+/** High-resolution display peaks computed from the real decoded AudioBuffer (cached per buffer). */
+export function computeWaveformPeaks(buffer, points = 4096) {
+  if (!buffer) return [];
+  const n = Math.max(64, Math.floor(points));
+  const hit = detailPeaksCache.get(buffer);
+  if (hit && hit.points === n) return hit.peaks;
+  const peaks = computePeaks(buffer, n);
+  detailPeaksCache.set(buffer, { points: n, peaks });
+  return peaks;
 }
 
 export async function decodeArrayBuffer(arrayBuffer) {
@@ -89,6 +109,7 @@ export async function loadAudioBuffer(url) {
     const arr = await res.arrayBuffer();
     const buffer = await decodeArrayBuffer(arr);
     resolvedBuffers.set(url, buffer);
+    announceBuffer(url, buffer);
     return buffer;
   })();
   pendingBuffers.set(url, p);

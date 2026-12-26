@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity, AudioLines, AudioWaveform, Copy, Drum, KeyboardMusic, Mic2, Pencil, Plus, Scissors, SlidersHorizontal, Sparkles, Trash2, UploadCloud, Volume2, Wand2, Waves,
 } from 'lucide-react';
-import { clipFadeLengths } from './audio.js';
+import { clipFadeLengths, computeWaveformPeaks, loadAudioBuffer, peekBuffer } from './audio.js';
 import { MAX_EFFECTS_PER_TRACK } from './effectsCatalog.js';
 import { getInstrument } from './instrumentsCatalog.js';
 import {
@@ -34,8 +34,86 @@ const ClipView = React.memo(function ClipView({ clip, zoom, selected, onClipDown
   const fadeInPx = Math.min(width, fades.fadeIn * zoom);
   const fadeOutPx = Math.min(width, fades.fadeOut * zoom);
   const showFadeHandles = selected && !isMidi && width >= 34;
-  const bars = Math.max(16, Math.min(170, Math.round(width / 4)));
-  const waveD = useMemo(() => (isMidi ? '' : waveformPath(clip.peaks, bars)), [isMidi, clip.peaks, bars]);
+  const clipRef = useRef(null);
+  const [detailPeaks, setDetailPeaks] = useState(null);
+
+  /* Upgrade the stored 380-bucket outline to a high-resolution waveform from the
+     real decoded audio when the clip is visible (cached per AudioBuffer). */
+  useEffect(() => {
+    if (isMidi || !clip.audioUrl) { setDetailPeaks(null); return undefined; }
+    let cancelled = false;
+    let observer = null;
+    const upgrade = (buffer) => {
+      if (cancelled || !buffer) return;
+      try {
+        const total = Math.max(1, Number(buffer.duration) || Number(clip.sourceDuration) || Number(clip.duration) || 1);
+        const points = Math.max(1024, Math.min(8192, Math.round(total * 40)));
+        const peaks = computeWaveformPeaks(buffer, points);
+        if (!cancelled) setDetailPeaks(peaks);
+      } catch { /* keep stored peaks */ }
+    };
+    const cached = peekBuffer(clip.audioUrl);
+    if (cached) { upgrade(cached); return undefined; }
+    const onBuffer = (e) => {
+      if (e?.detail?.url === clip.audioUrl) upgrade(e.detail.buffer);
+    };
+    window.addEventListener('bandcraft:buffer', onBuffer);
+    let disposed = false;
+    const startLoad = () => {
+      if (disposed) return;
+      loadAudioBuffer(clip.audioUrl).then(upgrade).catch(() => { /* keep stored peaks */ });
+    };
+    const el = clipRef.current;
+    if (el && typeof IntersectionObserver !== 'undefined') {
+      const root = el.closest('.st-tl-scroll') || null;
+      let started = false;
+      const begin = () => {
+        if (started || disposed) return;
+        started = true;
+        observer?.disconnect();
+        observer = null;
+        startLoad();
+      };
+      let visibleNow = false;
+      if (root) {
+        const er = el.getBoundingClientRect();
+        const rr = root.getBoundingClientRect();
+        visibleNow = er.right >= rr.left - 120 && er.left <= rr.right + 120
+          && er.bottom >= rr.top - 120 && er.top <= rr.bottom + 120;
+      }
+      if (visibleNow) begin();
+      else {
+        observer = new IntersectionObserver((entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) begin();
+        }, { root, rootMargin: '120px' });
+        observer.observe(el);
+      }
+    } else startLoad();
+    return () => {
+      cancelled = true;
+      disposed = true;
+      observer?.disconnect();
+      window.removeEventListener('bandcraft:buffer', onBuffer);
+    };
+  }, [isMidi, clip.audioUrl, clip.sourceDuration, clip.duration]);
+
+  const waveD = useMemo(() => {
+    if (isMidi) return '';
+    const source = detailPeaks && detailPeaks.length ? detailPeaks : clip.peaks;
+    if (!Array.isArray(source) || source.length === 0) return '';
+    const total = Number(clip.sourceDuration) || Number(clip.duration) || 0;
+    let visible = source;
+    if (total > 0) {
+      const len = source.length;
+      const off = Math.max(0, Number(clip.offset) || 0);
+      const end = Math.min(total, off + (Number(clip.duration) || 0));
+      const a = Math.max(0, Math.min(len - 1, Math.floor((off / total) * len)));
+      const b = Math.min(len, Math.max(a + 1, Math.ceil((end / total) * len)));
+      if (a > 0 || b < len) visible = source.slice(a, b);
+    }
+    const maxPoints = Math.max(64, Math.min(2400, Math.round(width / 3)));
+    return waveformPath(visible, maxPoints);
+  }, [isMidi, detailPeaks, clip.peaks, clip.offset, clip.duration, clip.sourceDuration, width]);
   const label = KIND_LABEL[clip.kind] || 'Audio';
   const midiNotes = clip.notes || EMPTY;
   const midiRects = useMemo(() => {
@@ -60,6 +138,7 @@ const ClipView = React.memo(function ClipView({ clip, zoom, selected, onClipDown
 
   return (
     <div
+      ref={clipRef}
       className={`st-clip st-clip-${clip.kind || 'file'} ${isMidi ? 'st-clip-midi' : ''} ${selected ? 'selected' : ''}`}
       data-clip-id={clip.id}
       data-clip-kind={clip.kind || 'file'}
