@@ -361,15 +361,29 @@
     width: 100%; max-width: none; max-height: calc(100dvh - 16px);
     border-radius: 14px;
   }
-  .ft-modal.is-mobile .ft-chrome { gap: 6px; padding: 5px 6px 5px 9px; }
-  .ft-modal.is-mobile .ft-chrome-tag { display: none; }
-  .ft-modal.is-mobile .ft-chrome-link span { display: none; }
-  .ft-modal.is-mobile .ft-chrome-link { padding: 0 7px; }
-  .ft-modal.is-mobile .ft-chrome-track { min-width: 72px; max-width: 110px; }
-  .ft-modal.is-mobile .ft-scroll {
-    display: block; overflow-y: auto; overflow-x: hidden; padding: 0 0 6px;
-    -webkit-overflow-scrolling: touch;
+
+  /* Compact BandCraft chrome: logo, track, power, play, link, close. */
+  .ft-modal.is-mobile .ft-chrome { gap: 6px; padding: 6px 6px 6px 8px; min-height: 46px; }
+  .ft-modal.is-mobile .ft-chrome-tag,
+  .ft-modal.is-mobile .ft-chrome-name,
+  .ft-modal.is-mobile .ft-chrome-sep,
+  .ft-modal.is-mobile .ft-chrome-dot { display: none; }
+  .ft-modal.is-mobile .ft-chrome-track {
+    flex: 1 1 auto; min-width: 0; max-width: 180px; height: 32px; font-size: 12px;
   }
+  .ft-modal.is-mobile .ft-chrome-power { height: 32px; padding: 0 10px; font-size: 11px; }
+  .ft-modal.is-mobile .ft-chrome-play { height: 32px; padding: 0 9px; }
+  .ft-modal.is-mobile .ft-chrome-play span { display: none; }
+  .ft-modal.is-mobile .ft-chrome-link { height: 32px; width: 30px; padding: 0; justify-content: center; }
+  .ft-modal.is-mobile .ft-chrome-link span { display: none; }
+  .ft-modal.is-mobile .ft-chrome-close { width: 32px; height: 32px; }
+
+  .ft-modal.is-mobile .ft-scroll {
+    display: block; overflow-y: auto; overflow-x: hidden; padding: 0 0 10px;
+    -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
+    scrollbar-width: none;
+  }
+  .ft-modal.is-mobile .ft-scroll::-webkit-scrollbar { display: none; }
   .ft-modal.is-mobile .ft-scale-box { width: 100%; height: auto; }
   .ft-modal.is-mobile .ft-stage-wrap {
     position: static; width: 100%; height: auto; transform: none !important;
@@ -377,50 +391,94 @@
   .ft-modal.is-mobile .ft-stage { width: 100%; height: auto; overflow: visible; }
 
   .ft-modal.is-mobile .ft-header {
-    height: auto; padding: 10px 12px 12px; flex-wrap: wrap; row-gap: 8px;
+    height: auto; padding: 9px 12px 11px; flex-wrap: wrap; row-gap: 7px;
   }
   .ft-modal.is-mobile .ft-header::after { top: auto; bottom: 0; }
-  .ft-modal.is-mobile .ft-title { width: 100%; height: 24px; font-size: 20px; }
+  .ft-modal.is-mobile .ft-title { width: 100%; height: 22px; font-size: 18px; letter-spacing: 0.01em; }
   .ft-modal.is-mobile .ft-controls {
     margin-left: 0; width: 100%; height: auto;
-    display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px;
+    display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 6px;
   }
-  .ft-modal.is-mobile .ft-controls > * { width: auto; margin-left: 0; }
-  .ft-modal.is-mobile .ft-btn, .ft-modal.is-mobile .ft-sel { height: 32px; font-size: 13.5px; }
+  .ft-modal.is-mobile .ft-controls > * { width: auto; margin-left: 0; min-width: 0; }
+  .ft-modal.is-mobile .ft-btn, .ft-modal.is-mobile .ft-sel { height: 34px; font-size: 12.5px; }
   .ft-modal.is-mobile .ft-sel { padding: 0 20px 0 8px; background-position: right 7px center; background-size: 11px 7px; }
-  .ft-modal.is-mobile .ft-key { grid-column: span 1; }
-  .ft-modal.is-mobile .ft-scale { grid-column: span 3; }
-  .ft-modal.is-mobile .ft-input { grid-column: span 2; }
-  .ft-modal.is-mobile .ft-learn { grid-column: span 2; }
-  .ft-modal.is-mobile .ft-preset { grid-column: span 3; }
-  .ft-modal.is-mobile .ft-graph { grid-column: span 1; }
-  .ft-modal.is-mobile .ft-live { grid-column: span 2; }
-  .ft-modal.is-mobile .ft-formant { grid-column: span 2; }
-  .ft-modal.is-mobile .ft-midi { grid-column: span 2; }
+  .ft-modal.is-mobile .ft-key { grid-column: span 2; }
+  .ft-modal.is-mobile .ft-scale { grid-column: span 5; }
+  .ft-modal.is-mobile .ft-learn { grid-column: span 5; }
+  .ft-modal.is-mobile .ft-input { grid-column: span 4; }
+  .ft-modal.is-mobile .ft-preset { grid-column: span 8; }
+  .ft-modal.is-mobile .ft-graph,
+  .ft-modal.is-mobile .ft-live,
+  .ft-modal.is-mobile .ft-formant,
+  .ft-modal.is-mobile .ft-midi {
+    grid-column: span 3; font-size: 11.5px; padding: 0 2px;
+  }
 
-  .ft-modal.is-mobile .ft-body { position: static; padding: 12px; }
-  .ft-modal.is-mobile .ft-top { flex-direction: column; height: auto; gap: 12px; }
-  .ft-modal.is-mobile .ft-left { width: 100%; height: auto; }
+  .ft-modal.is-mobile .ft-body { position: static; padding: 10px 12px 4px; }
+  .ft-modal.is-mobile .ft-top { display: flex; flex-direction: column; height: auto; gap: 10px; }
+  .ft-modal.is-mobile .ft-stats { display: contents; }
+  .ft-modal.is-mobile .ft-left { order: 2; width: 100%; height: auto; gap: 8px; }
   .ft-modal.is-mobile .ft-pitchgraph { height: 220px; }
   .ft-modal.is-mobile .ft-notestrip { height: 84px; }
 
-  .ft-modal.is-mobile .ft-ge { height: 390px; }
-  .ft-modal.is-mobile .ft-ge-bar .ft-btn { font-size: 13.5px; }
+  /* Compact readout above the graph so pitch feedback stays in view. */
+  .ft-modal.is-mobile .ft-readout {
+    order: 1; flex-direction: row; flex-wrap: wrap; align-items: baseline; justify-content: center;
+    column-gap: 12px; row-gap: 2px; min-height: 42px; padding: 8px 10px;
+    background: #1a1e26; border-radius: 8px;
+  }
+  .ft-modal.is-mobile .ft-lat,
+  .ft-modal.is-mobile .ft-note,
+  .ft-modal.is-mobile .ft-cents { height: auto; line-height: 1.25; }
+  .ft-modal.is-mobile .ft-lat { font-size: 10px; text-align: left; white-space: normal; }
+  .ft-modal.is-mobile .ft-note { font-size: 24px; }
+  .ft-modal.is-mobile .ft-cents { font-size: 11px; }
 
-  .ft-modal.is-mobile .ft-stats { width: 100%; height: auto; }
-  .ft-modal.is-mobile .ft-stat-retune { height: 180px; }
-  .ft-modal.is-mobile .ft-stat-small { height: 124px; }
-
-  .ft-modal.is-mobile .ft-bottoms { flex-direction: column; height: auto; }
-  .ft-modal.is-mobile .ft-panel { width: 100%; }
-  .ft-modal.is-mobile .ft-panel-title { font-size: 10px; }
-  .ft-modal.is-mobile .ft-knob-label { font-size: 10px; }
+  .ft-modal.is-mobile .ft-stat-retune {
+    order: 3; height: 144px; padding: 4px 10px;
+    background: #1a1e26; border-radius: 8px;
+  }
+  .ft-modal.is-mobile .ft-stat-small {
+    order: 4; height: 112px; padding: 6px 0;
+    background: #1a1e26; border-radius: 8px;
+  }
+  .ft-modal.is-mobile .ft-knob-label { font-size: 10.5px; }
   .ft-modal.is-mobile .ft-knob-value { font-size: 13px; }
+
+  /* Graph editor: wrapped two-row toolbar, no clipped controls. */
+  .ft-modal.is-mobile .ft-ge { height: 400px; }
+  .ft-modal.is-mobile .ft-ge-bar {
+    flex: none; height: auto; padding: 5px 6px;
+    display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 4px;
+    overflow: visible;
+  }
+  .ft-modal.is-mobile .ft-ge-bar .ft-btn {
+    width: auto; margin: 0; height: 30px; padding: 0 2px; font-size: 11px;
+    overflow: hidden; text-overflow: ellipsis;
+  }
+  .ft-modal.is-mobile .ft-ge-gap14,
+  .ft-modal.is-mobile .ft-ge-spacer { display: none; }
+  .ft-modal.is-mobile .ft-ge-track,
+  .ft-modal.is-mobile .ft-ge-tool { grid-column: span 2; }
+  .ft-modal.is-mobile .ft-ge-snap { grid-column: span 3; }
+  .ft-modal.is-mobile .ft-ge-undo { grid-column: span 2; }
+  .ft-modal.is-mobile .ft-ge-clear { grid-column: span 3; }
+  .ft-modal.is-mobile .ft-ge-follow { grid-column: span 2; }
+  .ft-modal.is-mobile .ft-ge-body {
+    position: absolute; left: 0; right: 0; top: 74px; bottom: 0;
+  }
+
+  .ft-modal.is-mobile .ft-bottoms { margin-top: 10px; flex-direction: column; height: auto; gap: 8px; }
+  .ft-modal.is-mobile .ft-panel { width: 100%; height: 142px; }
+  .ft-modal.is-mobile .ft-panel-title { font-size: 10px; }
 }
 
-@media (max-width: 400px) {
-  .ft-modal.is-mobile .ft-chrome-name { font-size: 12px; }
-  .ft-modal.is-mobile .ft-chrome-play span { display: none; }
-  .ft-modal.is-mobile .ft-chrome-play { padding: 0 8px; }
-  .ft-modal.is-mobile .ft-chrome-track { max-width: 92px; }
+@media (max-width: 360px) {
+  .ft-modal.is-mobile .ft-controls { gap: 5px; }
+  .ft-modal.is-mobile .ft-key { grid-column: span 3; }
+  .ft-modal.is-mobile .ft-learn { grid-column: span 4; }
+  /* Four-knob panels get narrow here: tighten gutters so FORMANT SHIFT fits. */
+  .ft-modal.is-mobile .ft-panel-row { left: 3px; right: 3px; }
+  .ft-modal.is-mobile .ft-knob-cell { padding: 0; }
+  .ft-modal.is-mobile .ft-knob-label { font-size: 10px; letter-spacing: -0.01em; }
 }

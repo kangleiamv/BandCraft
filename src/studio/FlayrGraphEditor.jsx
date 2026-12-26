@@ -13,7 +13,7 @@ import {
   decodeFlayrInput, flayrGraphIndexFor, flayrGraphSecondsAt, flayrScalePitchClasses,
 } from './flayrTuneCatalog.js';
 import {
-  FLAYR_UI, brighter, fitCanvas, localPoint, noteName, rgba, roundRect, setUiFont,
+  FLAYR_UI, brighter, fitCanvas, localPoint, noteName, rgba, roundRect, setUiFont, wrapCanvasText,
 } from './flayrCanvas.js';
 
 const CAP = FLAYR_GRAPH_CAPACITY;
@@ -448,6 +448,7 @@ export default function FlayrGraphEditor({
       const firstLine = Math.ceil(view.start / step) * step;
       const numLines = Number.isFinite(firstLine)
         ? clamp(0, 64, Math.ceil((view.start + view.length - firstLine) / step)) : 0;
+      let lastLabelRight = -Infinity;
       for (let line = 0; line < numLines; line++) {
         const t = firstLine + line * step;
         const x = xFor(view, c, t);
@@ -462,7 +463,13 @@ export default function FlayrGraphEditor({
         const mm = Math.trunc(t / 60);
         const sec = t - mm * 60;
         const label = `${mm}:${sec.toFixed(2).padStart(5, '0')}`;
-        ctx.fillText(label, x + 3, c.y + c.h - 14 + 6);
+        const labelW = ctx.measureText(label).width;
+        const labelX = Math.max(c.x + 2, Math.min(x + 3, W - 4 - labelW));
+        /* Narrow canvases: skip overlapping time labels instead of stacking them. */
+        if (labelX >= lastLabelRight + 5) {
+          ctx.fillText(label, labelX, c.y + c.h - 14 + 6);
+          lastLabelRight = labelX + labelW;
+        }
       }
 
       ctx.save();
@@ -551,32 +558,53 @@ export default function FlayrGraphEditor({
       ctx.moveTo(plx, c.y); ctx.lineTo(plx, c.y + c.h);
       ctx.stroke();
 
-      /* Empty-state hint — one centred line, like JUCE's drawText over the canvas. */
+      /* Empty-state hint — centred, wrapped on narrow canvases. */
       if (extentRef.current === 0) {
-        setUiFont(ctx, 14, true);
+        const narrow = W < 520;
+        setUiFont(ctx, narrow ? 12 : 14, !narrow);
         ctx.fillStyle = FLAYR_UI.dim;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText("Press TRACK and play the song to capture the vocal's pitch", c.x + c.w / 2, c.y + c.h / 2);
+        const hint = "Press TRACK and play the song to capture the vocal's pitch";
+        if (narrow) {
+          const lines = wrapCanvasText(ctx, hint, c.w - 20);
+          const lh = 17;
+          const startY = c.y + c.h / 2 - ((lines.length - 1) * lh) / 2;
+          for (let i = 0; i < lines.length; i++) {
+            ctx.fillText(lines[i], c.x + c.w / 2, startY + i * lh);
+          }
+        } else {
+          ctx.fillText(hint, c.x + c.w / 2, c.y + c.h / 2);
+        }
       }
 
-      /* Estimated-timeline notice: c.reduced(8,6).removeFromTop(18), single line. */
+      /* Estimated-timeline notice: c.reduced(8,6).removeFromTop(18), wraps on mobile. */
       if (rt.estimated) {
+        const notice = "Your DAW doesn't report the song position, so 0:00 here is where playback started. Start playback from the same place each time so edits line up.";
         const nx = c.x + 8;
         const ny = c.y + 6;
         const nw = c.w - 16;
-        const nh = 18;
-        ctx.fillStyle = rgba(FLAYR_UI.panel, 0.85);
-        ctx.fillRect(nx, ny, nw, nh);
         setUiFont(ctx, 12, false);
-        ctx.fillStyle = FLAYR_UI.accent2;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(
-          "Your DAW doesn't report the song position, so 0:00 here is where playback started. Start playback from the same place each time so edits line up.",
-          nx + nw / 2,
-          ny + nh / 2,
-        );
+        const lines = wrapCanvasText(ctx, notice, nw - 12);
+        ctx.fillStyle = rgba(FLAYR_UI.panel, 0.85);
+        if (lines.length <= 1) {
+          const nh = 18;
+          ctx.fillRect(nx, ny, nw, nh);
+          ctx.fillStyle = FLAYR_UI.accent2;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(notice, nx + nw / 2, ny + nh / 2);
+        } else {
+          const lh = 15;
+          const nh = lines.length * lh + 8;
+          ctx.fillRect(nx, ny, nw, nh);
+          ctx.fillStyle = FLAYR_UI.accent2;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          for (let i = 0; i < lines.length; i++) {
+            ctx.fillText(lines[i], nx + nw / 2, ny + 4 + lh * i + lh / 2);
+          }
+        }
       }
       ctx.restore();
     };

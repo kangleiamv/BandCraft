@@ -1010,6 +1010,7 @@ export default function FlayrTuneEditor({
             href="https://github.com/FlayrLabs/flayr-tune"
             target="_blank"
             rel="noopener noreferrer"
+            aria-label="Flayr Tune by Flayr Labs on GitHub (AGPL-3.0)"
             title="Flayr Tune by Flayr Labs on GitHub (AGPL-3.0)"
           >
             <span>Flayr Labs</span><ExternalLink size={11} />
