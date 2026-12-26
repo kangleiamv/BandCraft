@@ -2,6 +2,7 @@
   "name": "bandcraft",
   "version": "1.0.0",
   "private": true,
+  "license": "AGPL-3.0-or-later",
   "type": "module",
   "description": "BandCraft — a full-stack music creation and sharing platform with its own backend, browser studio and real audio pipelines.",
   "scripts": {

@@ -242,4 +242,11 @@ tests/
 
 ## License
 
-No repository-wide license has been selected yet; this is a private, unfinished work in progress. Third-party-derived components remain under their own licenses: the Flayr Tune port is AGPL-3.0-or-later (see `THIRD_PARTY_NOTICES.md` and `licenses/FlayrTune-AGPL-3.0.txt`) and Honeydew-derived DSP is GPL-3.0-or-later (see `THIRD_PARTY_NOTICES.md`). Review those obligations before distributing or publishing the code.
+BandCraft is Copyright (C) 2026 CMAISNAM (BandCraft) and licensed under the **GNU Affero General Public License v3.0 or later** (AGPL-3.0-or-later).
+
+- Full license text: [`LICENSE`](LICENSE)
+- Third-party notices and attributions: [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)
+- Flayr Tune port license copy (AGPL-3.0-or-later): [`licenses/FlayrTune-AGPL-3.0.txt`](licenses/FlayrTune-AGPL-3.0.txt)
+- Honeydew-derived DSP is GPL-3.0-or-later, as described in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+
+If you modify BandCraft and make it available over a network, AGPL-3.0-or-later requires you to offer the corresponding source code to the users of that service. Review the third-party notices before distributing or publishing the code.

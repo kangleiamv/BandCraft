@@ -1,5 +1,8 @@
 # Third-party notices
 
+BandCraft itself is licensed under the GNU Affero General Public License v3.0 or later
+(AGPL-3.0-or-later). The full BandCraft license text is in [`LICENSE`](LICENSE).
+
 ## Flayr Tune
 
 BandCraft's **Flayr Tune** pitch-correction integration is a JavaScript/Web Audio port of
