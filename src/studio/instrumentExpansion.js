@@ -27,13 +27,32 @@ export function registerExpansion(register) {
   /* ----------------------------- Keys & pianos ----------------------------- */
   add('pianos', 'piano', [
     'Velvet Upright', 'Felt Upright', 'Honky Tonk Upright', 'Baby Grand Hall', 'Concert Hall D',
-    'Parlor Upright', 'Tack Piano', 'Prepared Piano', 'Mellow Tines', 'Sparkle Tines', 'Dyno Rhodes',
-    'FM Tines', 'Bark Electric', 'Tremolo Electric', 'Wurly Vintage', 'Soft Suitcase',
+    'Parlor Upright', 'Tack Piano', 'Prepared Piano',
   ], (name, i) => ({
-    bright: 0.32 + (i % 5) * 0.13, decay: 1.5 + (i % 4) * 0.45, attack: 0.002 + (i % 3) * 0.003,
-    release: 0.22 + (i % 4) * 0.14, drive: (i % 3) * 0.07, level: 0.56,
-    body: bodyFor(i, [260, 420, 760]), vib: i === 6 || i === 7 ? { rate: 4.8, depth: 4 + i, delay: 0.2, fade: 0.3 } : null,
+    bright: 0.3 + (i % 5) * 0.14, decay: 1.25 + (i % 4) * 0.4, attack: 0.002 + (i % 3) * 0.003,
+    release: 0.22 + (i % 4) * 0.14, drive: (i % 3) * 0.07, level: 0.58,
+    body: bodyFor(i, [260, 420, 760]), vib: i >= 6 ? { rate: 4.8, depth: 4 + i, delay: 0.2, fade: 0.3 } : null,
+    ...(name === 'Prepared Piano' ? {
+      tine: { gain: 0.12, index: 1.1, mod: 5.5, decay: 0.2 },
+      filter: { cutoff: 2100, q: 1.2, env: 14, d: 0.24, keytrack: 0.5 },
+    } : {}),
+    ...(name === 'Tack Piano' ? { tine: { gain: 0.2, index: 2.1, mod: 8, decay: 0.08 } } : {}),
+    ...(name === 'Honky Tonk Upright' ? { detune: 7 } : {}),
   }), 'Piano & keys:', { blurb: 'additive piano model' });
+  add('pianos', 'ep', [
+    'Mellow Tines', 'Sparkle Tines', 'Dyno Rhodes', 'FM Tines',
+    'Bark Electric', 'Tremolo Electric', 'Wurly Vintage', 'Soft Suitcase',
+  ], (name, i) => {
+    const kind = /FM Tines/.test(name) ? 'fm' : /Wurly|Bark/.test(name) ? 'reed' : /Sparkle|Dyno/.test(name) ? 'bell' : 'tine';
+    return {
+      kind, tine: 0.28 + (i % 5) * 0.13, bell: kind === 'bell' ? 0.72 : kind === 'fm' ? 0.56 : 0.24 + (i % 4) * 0.1,
+      decay: 1.05 + (i % 4) * 0.24, bark: kind === 'reed' ? 0.5 + (i % 3) * 0.12 : 0.12 + (i % 3) * 0.1,
+      attack: 0.003, release: 0.26 + (i % 3) * 0.13, drive: 0.04 + (i % 4) * 0.07, level: 0.55,
+      sustain: kind === 'reed' ? 0.2 : 0.28, tineMod: 9 + (i % 4) * 2, mod: kind === 'fm' ? 2 : 1,
+      body: bodyFor(i, [320, 980, 2400]),
+      vib: /Tremolo/.test(name) || i % 3 === 0 ? { rate: 4.2 + (i % 3) * 0.7, depth: 5 + (i % 4) * 2, delay: 0.22, fade: 0.35 } : null,
+    };
+  }, 'Electric piano:', { blurb: 'tine, bell and reed FM electric piano' });
   add('pianos', 'ep', [
     'Suitcase Classic', 'Stage Tine', 'Silver Tine', 'Bell Tine', 'Reed Electric', 'Bark Electric II',
     'Chorus Electric', 'Vibrato Electric', 'Tine Piano Bright', 'Soft Tine Ballad', 'FM Electric Grand', 'Glass Tine',
@@ -57,11 +76,21 @@ export function registerExpansion(register) {
   }), 'Tonewheel organ:', { blurb: 'additive drawbar organ' });
   add('pianos', 'reed', [
     'French Accordion', 'Musette Accordion', 'Piano Accordion', 'Bandoneon', 'Blues Harmonica', 'Chromatic Harmonica', 'Concertina',
-  ], (name, i) => ({
-    kind: ['accordion', 'harmonica', 'bandoneon', 'reed'][i % 4], bright: 0.45 + (i % 4) * 0.1,
-    release: 0.12 + (i % 3) * 0.08, drive: 0.04 + (i % 3) * 0.06,
-    vib: i % 2 ? { rate: 5.2, depth: 6 + (i % 3) * 2, delay: 0.18, fade: 0.3 } : null,
-  }), 'Reed instrument:', { blurb: 'bellows-driven free reed' });
+  ], (name, i) => {
+    const n = name.toLowerCase();
+    const kind = n.includes('harmonica') ? 'harmonica'
+      : n.includes('bandoneon') ? 'bandoneon'
+        : n.includes('concertina') ? 'concertina'
+          : n.includes('musette') ? 'musette'
+            : n.includes('accordion') ? 'accordion' : 'reed';
+    return {
+      kind, bright: 0.42 + (i % 4) * 0.11, attack: kind === 'harmonica' ? 0.014 : 0.028 + (i % 3) * 0.01,
+      release: 0.11 + (i % 3) * 0.08, drive: 0.04 + (i % 3) * 0.06,
+      breath: kind === 'harmonica' ? 0.02 : 0.04 + (i % 3) * 0.015,
+      depth: kind === 'harmonica' ? 4 + (i % 3) * 2 : 7 + (i % 4) * 2,
+      vib: i % 2 ? { rate: 5.2 + (i % 3) * 0.3, depth: 6 + (i % 3) * 2, delay: 0.18, fade: 0.3 } : null,
+    };
+  }, 'Reed instrument:', { blurb: 'bellows-driven free reed' });
 
   /* --------------------------------- Synths -------------------------------- */
   const synthRoles = [
@@ -191,8 +220,31 @@ export function registerExpansion(register) {
   ];
   add('world', 'world', worldNames, (name, i) => {
     const hand = /Hand Drum|Frame Drum|Djembe|Doumbek|Tabla|Cajon|Bongo|Conga|Udu|Taiko|Bodhran|Darbuka|Tongue/.test(name);
-    if (hand) return { kind: 'handdrum', decay: 0.2 + (i % 6) * 0.08, pitchAmt: 4 + (i % 4), pitchTime: 0.035 + (i % 4) * 0.01, cutoff: 1600 + (i % 6) * 360, env: 10 + (i % 5) * 3, slap: 0.18 + (i % 4) * 0.08, drive: 0.1 + (i % 4) * 0.08, level: 0.6 };
-    if (/Sitar/.test(name)) return { kind: 'sitar', bright: 0.78 + (i % 3) * 0.05, decay: 0.8 + (i % 4) * 0.2, drive: 0.5 + (i % 4) * 0.1, level: 0.5 };
+    if (hand) {
+      const woodTongue = /Tongue/.test(name);
+      const frameDrum = /Frame|Bodhran|Taiko/.test(name);
+      return {
+        kind: 'handdrum', decay: 0.2 + (i % 6) * 0.08, pitchAmt: frameDrum ? 3 + (i % 3) : 4 + (i % 4),
+        pitchTime: 0.035 + (i % 4) * 0.01, cutoff: woodTongue ? 2600 + (i % 4) * 340 : 1600 + (i % 6) * 360,
+        env: 10 + (i % 5) * 3, slap: woodTongue ? 0.12 + (i % 3) * 0.05 : 0.18 + (i % 4) * 0.08,
+        drive: 0.1 + (i % 4) * 0.08, level: 0.6, wave: woodTongue ? 'triangle' : 'sine',
+        wave2: woodTongue ? 'sine' : 'triangle', ratio2: woodTongue ? 2.4 : 2.01,
+      };
+    }
+    if (/Sitar/.test(name)) {
+      const electric = /Electric/.test(name);
+      const drone = /Drone/.test(name);
+      const acoustic = /Acoustic/.test(name);
+      return {
+        kind: 'sitar',
+        bright: electric ? 0.92 : acoustic ? 0.64 : drone ? 0.76 : 0.84,
+        decay: drone ? 1.45 : acoustic ? 1.05 : 0.82 + (i % 4) * 0.08,
+        sustain: drone ? 0.36 : 0.16,
+        drive: electric ? 0.95 : acoustic ? 0.38 : 0.58,
+        pick: electric ? 0.17 : acoustic ? 0.3 : 0.24,
+        level: 0.5,
+      };
+    }
     return { kind: 'reed', bright: 0.42 + (i % 6) * 0.09, decay: 0.6 + (i % 5) * 0.2, sustain: 0.12 + (i % 4) * 0.08, cutoff: 1800 + (i % 7) * 380, env: 16 + (i % 5) * 5, fenvD: 0.15 + (i % 4) * 0.06, drive: 0.12 + (i % 5) * 0.1, wave: ['sawtooth', 'triangle', 'square'][i % 3], pick: 0.3 + (i % 4) * 0.1, release: 0.2 + (i % 4) * 0.1, level: 0.5, body: bodyFor(i, [260, 780, 2200]) };
   }, 'World instrument:', { blurb: 'plucked / struck / hand percussion model' });
 

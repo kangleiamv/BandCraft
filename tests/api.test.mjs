@@ -26,6 +26,10 @@ import {
   allInstruments, drumPadLabel, drumPadsFor, getInstrument, instrumentExists, instrumentsByFamily, isSoundfontIn, midiNoteName,
   normalizeInstrumentControls, searchInstruments,
 } from '../src/studio/instrumentsCatalog.js';
+import { synthPatch } from '../src/studio/instrumentPatches.js';
+import {
+  DEFAULT_KIT_SOUND, KITS, ROWS, buildPattern, getKit, getKitSound, patternHitCount, patternTotalSteps,
+} from '../src/studio/beatmaker.js';
 import {
   AUTOPITCH_ALGORITHMS, AUTOPITCH_CATEGORIES, AUTOPITCH_KEYS, AUTOPITCH_PRESETS, AUTOPITCH_PRESET_LIST,
   AUTOPITCH_SCALES, AUTOPITCH_STATS, autopitchDSPParams, defaultAutoPitch, detectKeyFromBuffers,
@@ -903,6 +907,64 @@ try {
     eq(normalizeInstrumentControls({ attack: 150, release: -20, tone: '50', glide: 'abc' }, getInstrument('grand-piano').controls), { attack: 100, release: 0, tone: 50, glide: 0 }, 'instrument controls clamp and fall back');
     eq(normalizeInstrumentControls(null, { attack: 10, release: 20, tone: 30, glide: 40 }), { attack: 10, release: 20, tone: 30, glide: 40 }, 'missing controls use instrument defaults');
     eq([midiNoteName(60), midiNoteName(69), midiNoteName(0), midiNoteName(127)], ['C4', 'A4', 'C-1', 'G9'], 'MIDI note naming');
+
+    // Instrument patch sound design: builders keep their own multi-layer recipes
+    const pitched = INSTRUMENTS.filter((i) => i.engine === 'synth');
+    const customSynth = synthPatch({
+      layers: [{ type: 'osc', wave: 'triangle', ratio: 1, gain: 0.4 }, { type: 'fm', ratio: 1, modRatio: 2, gain: 0.2 }],
+      wave: 'sawtooth', noise: { gain: 0.05 },
+    });
+    eq(customSynth.layers.map((l) => l.type + ':' + (l.wave || '')), ['osc:triangle', 'fm:', 'noise:'], 'synthPatch honors supplied layers instead of overwriting them');
+    eq(new Set(pitched.map((i) => JSON.stringify(i.patch))).size, pitched.length, 'every pitched instrument has a unique synthesis patch');
+    ok('every pitched patch has sounding layers', pitched.every((i) => Array.isArray(i.patch.layers) && i.patch.layers.length > 0));
+    const grand = getInstrument('grand-piano').patch;
+    ok('piano keeps additive harmonic operators, octave partials and hammer noise', grand.layers.filter((l) => l.wave === 'custom' && Array.isArray(l.harmonics) && l.harmonics.length >= 8).length >= 2 && grand.layers.some((l) => l.wave === 'sine' && l.ratio === 2.002) && grand.layers.some((l) => l.wave === 'sine' && l.ratio === 0.5) && grand.layers.some((l) => l.type === 'noise' && l.mode === 'transient'));
+    const tines = getInstrument('electric-tines').patch;
+    const dyno = getInstrument('dyno-rhodes').patch;
+    ok('electric pianos keep distinct FM tine stacks', tines.layers.filter((l) => l.type === 'fm').length >= 3 && dyno.layers.filter((l) => l.type === 'fm').length === 2 && JSON.stringify(tines) !== JSON.stringify(dyno));
+    const organ = getInstrument('drawbar-organ').patch;
+    ok('organ layers custom drawbar harmonics with sub and upper partials', organ.layers.filter((l) => l.wave === 'custom').length >= 2 && organ.layers.some((l) => l.wave === 'sine' && l.ratio === 0.5) && organ.layers.some((l) => l.wave === 'sine' && l.ratio === 2));
+    const clav = getInstrument('clavinet').patch;
+    eq(clav.layers.filter((l) => l.type === 'osc').map((l) => l.wave), ['sawtooth', 'square', 'square'], 'clavinet keeps saw/square harmonic stack');
+    const strings = getInstrument('violin-section').patch;
+    ok('string ensembles keep stacked detuned saws and bow noise', strings.layers.filter((l) => l.type === 'osc' && l.wave === 'sawtooth').length >= 6 && new Set(strings.layers.map((l) => l.detune)).size >= 4 && strings.layers.some((l) => l.type === 'noise' && l.mode === 'sustain'));
+    const flute = getInstrument('concert-flute').patch;
+    const clarinet = getInstrument('clarinet').patch;
+    ok('winds preserve distinct oscillator recipes', flute.layers.some((l) => l.wave === 'sine') && flute.layers.some((l) => l.wave === 'triangle') && clarinet.layers.some((l) => l.wave === 'square') && clarinet.layers.length >= 4);
+    const trumpet = getInstrument('trumpet').patch;
+    ok('brass keeps layered saw/square harmonics with breath noise', trumpet.layers.filter((l) => l.wave === 'sawtooth').length >= 2 && trumpet.layers.some((l) => l.wave === 'square') && trumpet.layers.some((l) => l.type === 'noise'));
+    const marimba = getInstrument('marimba').patch;
+    ok('mallets keep FM mallet partials', marimba.layers.some((l) => l.type === 'fm') && marimba.layers.filter((l) => l.type === 'osc').length >= 1);
+    const choir = getInstrument('ahh-choir').patch;
+    ok('choir voices keep stacked oscillators and formant body', choir.layers.filter((l) => l.type === 'osc').length >= 5 && Array.isArray(choir.body) && choir.body.length >= 3);
+    const reedIds = ['pianos-french-accordion', 'pianos-musette-accordion', 'pianos-concertina', 'pianos-blues-harmonica'];
+    eq(new Set(reedIds.map((id) => JSON.stringify(getInstrument(id).patch))).size, reedIds.length, 'accordion, concertina and harmonica have distinct patches');
+    const sitarIds = ['sitar', 'world-concert-sitar', 'world-electric-sitar', 'world-sitar-drone', 'world-acoustic-sitar'];
+    eq(new Set(sitarIds.map((id) => JSON.stringify(getInstrument(id).patch))).size, sitarIds.length, 'sitar family variants have distinct patches');
+    const kitsAll = INSTRUMENTS.filter((i) => i.engine === 'drum');
+    eq(new Set(kitsAll.map((k) => JSON.stringify(k.patch))).size, 39, 'all 39 drum kits have unique patches');
+    eq(kitsAll.filter((k) => Object.keys(k.patch.pads).length === 16 && new Set(Object.values(k.patch.pads).map((p) => JSON.stringify({ ...p, label: undefined }))).size === 16).length, 39, 'every kit has 16 distinct pad voices');
+    eq(new Set(kitsAll.map((k) => JSON.stringify(k.patch.pads[36]))).size, 39, 'every kit has its own kick voice');
+
+    // Beat Maker per-kit sound design
+    eq(KITS.map((k) => k.id), ['boombap', 'trap', 'house', 'lofi'], 'Beat Maker kits');
+    eq(ROWS.map((r) => r.id), ['kick', 'snare', 'clap', 'hat', 'openhat', 'bass', 'keys', 'pluck'], 'Beat Maker rows');
+    const kitSounds = KITS.map((k) => getKitSound(k.id));
+    eq(new Set(kitSounds.map((s) => JSON.stringify(s))).size, 4, 'each Beat Maker kit resolves a distinct sound config');
+    ok('kit sound configs merge over shared defaults and expose every voice', kitSounds.every((s) => ['master', 'delay', 'kick', 'snare', 'clap', 'hat', 'bass', 'keys', 'pluck'].every((v) => s[v] && Object.keys(DEFAULT_KIT_SOUND[v]).every((p) => p in s[v]))));
+    ok('kit data carries its resolved sound config', KITS.every((k) => JSON.stringify(k.sound) === JSON.stringify(getKitSound(k.id))));
+    const [boomS, trapS, houseS, lofiS] = kitSounds;
+    ok('Boom Bap has dusty drive and electric keys while Trap has long 808 sub and bell keys', boomS.kick.drive > lofiS.kick.drive && trapS.kick.decay > houseS.kick.decay && trapS.keys.voices === 'bell' && boomS.keys.voices === 'ep');
+    ok('House uses stab keys and bright resonant bass while Lo-Fi is filtered and mellow', houseS.keys.voices === 'stab' && houseS.bass.filterEnd > boomS.bass.filterEnd && lofiS.master.lowpass > 0 && lofiS.keys.voices === 'lofi' && lofiS.pluck.wave === 'sine');
+    ok('drum tuning, hats and delay tails differ per kit', new Set(kitSounds.map((s) => s.hat.hp)).size === 4 && new Set(kitSounds.map((s) => s.kick.startHz)).size === 4 && new Set(kitSounds.map((s) => s.delay.mix)).size === 4 && new Set(kitSounds.map((s) => s.snare.decay)).size === 4);
+    const clonedSound = getKitSound('trap');
+    clonedSound.kick.decay = 99; clonedSound.clap.offsets[0] = 1;
+    eq(getKitSound('trap').kick.decay, 0.5, 'getKitSound returns an isolated deep copy');
+    eq(getKitSound('trap').clap.offsets[0], 0, 'getKitSound copies nested arrays');
+    eq(getKitSound('does-not-exist').kick.startHz, getKitSound('boombap').kick.startHz, 'unknown kit sound falls back to Boom Bap');
+    const trapPattern = buildPattern('trap', 2, 'D', { grid: '16', swing: 20, samples: { kick: 'boom.wav' } });
+    ok('patterns remember kit id and grid settings for rendering', trapPattern.kitId === 'trap' && trapPattern.key === 'D' && trapPattern.swing === 20 && trapPattern.samples.kick === 'boom.wav' && patternTotalSteps(trapPattern) === 32 && patternHitCount(trapPattern) > 0);
+    ok('kit presets produce different grooves', new Set(KITS.map((k) => JSON.stringify(buildPattern(k.id).rows))).size === 4 && getKit('missing').id === 'boombap');
 
     // AutoPitch catalog + key detection
     eq(AUTOPITCH_STATS, { presets: 24, categories: 4, keys: 12, scales: 14 }, 'AutoPitch catalog stats');
