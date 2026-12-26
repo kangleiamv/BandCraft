@@ -17,6 +17,7 @@ import './styles/studio-instruments.css';
 import './styles/studio-addtrack.css';
 import './styles/studio-trackbar.css';
 import './styles/studio-vocaltune.css';
+import './styles/studio-flayrtune.css';
 import './styles/studio-advanced.css';
 
 createRoot(document.getElementById('root')).render(

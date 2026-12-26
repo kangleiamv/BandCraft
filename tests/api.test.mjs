@@ -41,6 +41,11 @@ import {
   serializeSave, serializeTrack,
 } from '../src/studio/model.js';
 import {
+  FLAYR_INPUT_MAX_SAMPLES, FLAYR_PARAMS, FLAYR_PRESETS, FLAYR_SCALE_NAMES, applyFlayrPreset,
+  decodeFlayrInput, defaultFlayrTune, encodeFlayrInput, flayrDSPParams, flayrEstimateKey,
+  normalizeFlayrTune,
+} from '../src/studio/flayrTuneCatalog.js';
+import {
   MAX_TUNE_NOTES, TUNE_DEFAULTS, VOCAL_TUNE_STATS, defaultVocalTune, makeTuneNote, midiNoteLabel,
   normalizeTuneNote, normalizeTuneNotes, normalizeVocalTune, resetAllTuneNotes, resetTuneNote,
   snapTuneTargets, stepTuneTarget, tuneNoteName, tuneScalePcs, vocalTuneActive,
@@ -1159,6 +1164,97 @@ try {
     eq((await leo.del(`/api/projects/${forkId}`)).status, 200, 'forked instrument project cleaned up');
     eq((await maya.del(`/api/projects/${synthProjectId}`)).status, 200, 'instrument project cleaned up');
     eq((await maya.del(`/api/tracks/${synthTrackId}`)).status, 200, 'instrument track cleaned up');
+  }
+
+  /* ---------------- Flayr Tune (pitch correction) ---------------- */
+  {
+    eq(FLAYR_PRESETS.length, 8, '8 Flayr Tune factory presets');
+    eq(FLAYR_SCALE_NAMES.length, 13, '13 Flayr Tune scales');
+    eq(Object.keys(FLAYR_PARAMS).length, 13, '13 Flayr Tune knobs');
+    const ftDefault = defaultFlayrTune();
+    eq(normalizeFlayrTune(null), ftDefault, 'missing Flayr Tune config falls back to defaults');
+    const presetApply = applyFlayrPreset(ftDefault, 'chipmunk');
+    ok('Flayr Tune preset applies transpose, formant off and keeps enabled off', presetApply.preset === 'chipmunk' && presetApply.transpose === 12 && presetApply.formant === false && presetApply.enabled === false);
+
+    const captured = new Float32Array(64);
+    for (let i = 0; i < captured.length; i++) captured[i] = i === 9 ? NaN : 57 + i / 50;
+    const graphInput = encodeFlayrInput(captured);
+    const removed = new Array(12).fill(false); removed[6] = true; removed[10] = true;
+    const ftConfig = normalizeFlayrTune({
+      enabled: true, preset: 'subtle-pitch-fix', retune: 45.5, humanize: 30, expression: 20, natvib: 3,
+      formantShift: -2.5, transpose: -3, concertA: 442, tracking: 70, vibRate: 6, vibDepth: 15,
+      vibDelay: 300, mix: 90, output: -2, key: 2, scale: 2, inputType: 0, formant: false,
+      midiTarget: true, live: true, graph: true, armed: true, removed,
+      graphEdits: [[10, 60, 1], [20, 64, 2], [30, 67, 1]], graphInput,
+    });
+    ok('Flayr Tune config keeps knobs, graph edits and captured input', ftConfig.enabled && ftConfig.preset === 'subtle-pitch-fix' && ftConfig.retune === 45.5 && ftConfig.key === 2 && ftConfig.scale === 2 && ftConfig.live && ftConfig.graph && ftConfig.armed && ftConfig.midiTarget && ftConfig.formant === false && ftConfig.removed[6] && ftConfig.removed[10] && ftConfig.graphEdits.length === 3 && ftConfig.graphInput === graphInput);
+    eq(decodeFlayrInput(ftConfig.graphInput).samples.length, 64, 'persisted graph input decodes to captured samples');
+    eq({ ...flayrDSPParams(ftConfig) }, {
+      retuneMs: 45.5, humanize: 0.3, expression: 0.2, naturalVibratoDb: 3, key: 2, scale: 2,
+      removedMask: (1 << 6) | (1 << 10), midiTarget: true, transpose: -3, concertA: 442,
+      formantPreserve: false, throat: Math.pow(2, 2.5 / 12), tracking: 0.7, inputType: 0,
+      vibRateHz: 6, vibDepthCents: 15, vibDelayMs: 300, mix: 0.9,
+      outputGain: Math.pow(10, -2 / 20), liveMode: true,
+    }, 'Flayr Tune DSP params derived from persisted config');
+    const estA = flayrEstimateKey([4, 0, 2, 0, 3, 0, 0, 2, 0, 5, 0, 0]);
+    ok('Flayr Tune key estimator returns a key and mode', estA.ok && typeof estA.key === 'number' && typeof estA.minor === 'boolean');
+
+    const ftDoc = normalizeDoc({
+      title: 'Flayr Tune Session',
+      tracks: [
+        { id: 'ft_audio', name: 'Lead Vox', type: 'audio', autopitch: { enabled: false }, flayrTune: ftConfig },
+        { id: 'ft_inst', name: 'Pad', type: 'instrument', flayrTune: ftConfig },
+      ],
+      clips: [],
+    });
+    const ftAudio = ftDoc.tracks.find((t) => t.id === 'ft_audio');
+    const ftInst = ftDoc.tracks.find((t) => t.id === 'ft_inst');
+    eq(ftAudio.flayrTune, ftConfig, 'audio track keeps normalized Flayr Tune config');
+    ok('instrument tracks omit Flayr Tune and audio serialization keeps it', ftInst.flayrTune === undefined && serializeTrack(ftInst).flayrTune === undefined && serializeTrack(ftAudio).flayrTune.retune === 45.5 && serializeTrack(ftAudio).flayrTune.graphInput === graphInput);
+    eq(normalizeDoc(JSON.parse(JSON.stringify(ftDoc))), ftDoc, 'Flayr Tune document normalization is idempotent across JSON');
+
+    const savedFt = JSON.parse(serializeSave(ftDoc));
+    let rf = await maya.post('/api/projects', { title: 'Flayr Tune Session', data: savedFt.data });
+    eq(rf.status, 201, 'Flayr Tune project created');
+    const ftProjectId = rf.data.project.id;
+    rf = await maya.get(`/api/projects/${ftProjectId}`);
+    eq(rf.status, 200, 'Flayr Tune project readable');
+    eq(normalizeDoc(rf.data.project.data), ftDoc, 'Flayr Tune config, graph edits and captured input round-trip through the API');
+    ok('saved project omits Flayr Tune from instrument tracks', rf.data.project.data.tracks.find((t) => t.id === 'ft_inst').flayrTune === undefined && rf.data.project.data.tracks.find((t) => t.id === 'ft_audio').flayrTune.graphInput === graphInput);
+
+    const editedFt = JSON.parse(JSON.stringify(rf.data.project.data));
+    const eTrack = editedFt.tracks.find((t) => t.id === 'ft_audio');
+    eTrack.flayrTune.enabled = false;
+    eTrack.flayrTune.live = false;
+    eTrack.flayrTune.retune = 0;
+    eTrack.flayrTune.graphEdits = [[10, 60, 1]];
+    eTrack.flayrTune.graphInput = '';
+    rf = await maya.patch(`/api/projects/${ftProjectId}`, { title: 'Flayr Tune Session v2', data: editedFt });
+    eq(rf.status, 200, 'edited Flayr Tune project saved');
+    rf = await maya.get(`/api/projects/${ftProjectId}`);
+    const ftLoaded = normalizeDoc(rf.data.project.data);
+    const ftEdited = ftLoaded.tracks.find((t) => t.id === 'ft_audio');
+    ok('edited Flayr Tune config and cleared graph input persisted', ftEdited.flayrTune.enabled === false && ftEdited.flayrTune.live === false && ftEdited.flayrTune.retune === 0 && ftEdited.flayrTune.graphEdits.length === 1 && ftEdited.flayrTune.graphEdits[0][1] === 60 && ftEdited.flayrTune.graphInput === '');
+
+    // Ten minutes of captured pitch (120,000 samples at 5 ms) still fits the project JSON budget.
+    const longInput = encodeFlayrInput(new Float32Array(FLAYR_INPUT_MAX_SAMPLES).fill(60));
+    ok('ten-minute graph input encodes compactly', longInput.length > 300000 && longInput.length < 340000);
+    const longDoc = normalizeFlayrTune({ ...ftConfig, graphInput: longInput });
+    eq(longDoc.graphInput, longInput, 'long graph input kept when within the cap');
+    eq(decodeFlayrInput(longDoc.graphInput).extent, FLAYR_INPUT_MAX_SAMPLES, 'long graph input decodes full extent');
+    const overDoc = normalizeFlayrTune({ ...ftConfig, graphInput: 'A'.repeat(400000), retune: 9999, key: -5 });
+    ok('oversized graph input dropped and values clamped', overDoc.graphInput === '' && overDoc.retune === 400 && overDoc.key === 0);
+    const storedLong = JSON.parse(serializeSave(normalizeDoc({
+      title: 'Flayr Long', tracks: [{ id: 'ft_long', name: 'Long Take', type: 'audio', flayrTune: longDoc }], clips: [],
+    })));
+    rf = await maya.post('/api/projects', { title: 'Flayr Long', data: storedLong.data });
+    eq(rf.status, 201, 'project with ten-minute graph input accepted');
+    const ftLongId = rf.data.project.id;
+    rf = await maya.get(`/api/projects/${ftLongId}`);
+    eq(rf.status, 200, 'project with ten-minute graph input readable');
+    eq(normalizeDoc(rf.data.project.data).tracks[0].flayrTune.graphInput, longInput, 'ten-minute graph input round-trips through the API');
+    eq((await maya.del(`/api/projects/${ftLongId}`)).status, 200, 'long Flayr project cleaned up');
+    eq((await maya.del(`/api/projects/${ftProjectId}`)).status, 200, 'Flayr Tune project cleaned up');
   }
 
   /* ---------------- Vocal Tune Studio ---------------- */

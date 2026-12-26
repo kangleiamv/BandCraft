@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AudioLines, AudioWaveform, Copy, Drum, KeyboardMusic, Mic2, Pencil, Plus, Scissors, SlidersHorizontal, Sparkles, Trash2, UploadCloud, Volume2, Wand2, Waves,
+  Activity, AudioLines, AudioWaveform, Copy, Drum, KeyboardMusic, Mic2, Pencil, Plus, Scissors, SlidersHorizontal, Sparkles, Trash2, UploadCloud, Volume2, Wand2, Waves,
 } from 'lucide-react';
 import { clipFadeLengths } from './audio.js';
 import { MAX_EFFECTS_PER_TRACK } from './effectsCatalog.js';
@@ -278,6 +278,12 @@ const TrackHead = React.memo(function TrackHead({
           title="Delete track"
         ><Trash2 size={13} /></button>
       </div>
+      {track.type !== 'instrument' && track.flayrTune?.enabled && (
+        <div className="st-th-inst is-ft" title="Flayr Tune on — pitch correction active on this track">
+          <Activity size={10} aria-hidden="true" />
+          <span>Flayr Tune · On</span>
+        </div>
+      )}
       {(track.type === 'instrument' || track.autopitch?.enabled) && (
         <div
           className={`st-th-inst ${track.type === 'instrument' ? '' : 'is-ap'}`}
@@ -339,11 +345,12 @@ const TrackHead = React.memo(function TrackHead({
 /* ------------------------------------------------------------------ */
 
 const TrackBar = React.memo(function TrackBar({
-  track, effectsOpen, autoPitchOpen, onOpenEffects, onOpenAutoPitch, onOpenInstruments,
+  track, effectsOpen, autoPitchOpen, flayrTuneOpen, onOpenEffects, onOpenAutoPitch, onOpenFlayrTune, onOpenInstruments,
 }) {
   const fxCount = track.effects?.length || 0;
   const isInst = track.type === 'instrument';
   const apOn = !isInst && Boolean(track.autopitch?.enabled);
+  const ftOn = !isInst && Boolean(track.flayrTune?.enabled);
   return (
     <div className="st-trackbar" role="toolbar" aria-label="Track tools">
       <div className="st-trackbar-who" title={`Selected track: ${track.name}`}>
@@ -370,6 +377,17 @@ const TrackBar = React.memo(function TrackBar({
       >
         <Wand2 size={14} /><span>Auto-tune</span><em>{apOn ? 'On' : 'Off'}</em>
       </button>
+      {!isInst && (
+        <button
+          type="button"
+          className={`st-tb-btn st-tb-ft ${flayrTuneOpen ? 'is-on' : ''} ${ftOn ? 'has-ft' : ''}`}
+          onClick={onOpenFlayrTune}
+          aria-pressed={flayrTuneOpen}
+          title={`Flayr Tune ${ftOn ? 'on' : 'off'} for ${track.name} — pitch correction: Studio/Live mode, formants, vibrato, MIDI targets and Graph editor`}
+        >
+          <Activity size={14} /><span>Flayr Tune</span><em>{ftOn ? 'On' : 'Off'}</em>
+        </button>
+      )}
       {isInst && (
         <button
           type="button"
@@ -437,10 +455,10 @@ const ClipBar = React.memo(function ClipBar({
 
 export default function Timeline({
   doc, zoom, playhead, playing, selectedClip, selectedClipId, selectedTrackId, effectsTrackId,
-  autoPitchOpen, onSeek, onSelectClip, onSelectTrack, onAddTrack, onDeleteTrack, onRenameTrack,
+  autoPitchOpen, flayrTuneOpen, onSeek, onSelectClip, onSelectTrack, onAddTrack, onDeleteTrack, onRenameTrack,
   onToggleMute, onToggleSolo, onTrackVolume, onCommitClip, onDropFiles,
   onOpenEffects, onOpenBeatMaker, onOpenImport, onOpenRecord, onOpenMidi, onOpenInstruments,
-  onOpenAutoPitch, onOpenVocalTune, onOpenClipTools, onSplitClip, onDuplicateClip, onDeleteClip,
+  onOpenAutoPitch, onOpenVocalTune, onOpenFlayrTune, onOpenClipTools, onSplitClip, onDuplicateClip, onDeleteClip,
 }) {
   const scrollRef = useRef(null);
   const rulerRef = useRef(null);
@@ -854,8 +872,10 @@ export default function Timeline({
           track={selectedTrack}
           effectsOpen={effectsTrackId === selectedTrack.id}
           autoPitchOpen={Boolean(autoPitchOpen)}
+          flayrTuneOpen={Boolean(flayrTuneOpen)}
           onOpenEffects={onOpenEffects}
           onOpenAutoPitch={onOpenAutoPitch}
+          onOpenFlayrTune={onOpenFlayrTune}
           onOpenInstruments={onOpenInstruments}
         />
       )}

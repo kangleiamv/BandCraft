@@ -10,6 +10,7 @@
     "build": "vite build",
     "start": "node server/index.js",
     "test:api": "node tests/api.test.mjs",
+    "test:dsp": "node tests/flayr.test.mjs",
     "db:info": "node scripts/db.mjs info",
     "db:check": "node scripts/db.mjs check",
     "db:backup": "node scripts/db.mjs backup"

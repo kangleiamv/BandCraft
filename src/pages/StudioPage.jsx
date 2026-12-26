@@ -29,6 +29,7 @@ import SongtreeModal from '../studio/SongtreeModal.jsx';
 import TempoMeterModal from '../studio/TempoMeterModal.jsx';
 import Timeline from '../studio/Timeline.jsx';
 import VocalTuneStudio from '../studio/VocalTuneStudio.jsx';
+import FlayrTuneEditor from '../studio/FlayrTuneEditor.jsx';
 import { I18nProvider, useI18n } from '../studio/I18nContext.jsx';
 import { normalizeAutoPitch } from '../studio/autopitchCatalog.js';
 import { DEFAULT_INSTRUMENT_ID } from '../studio/instrumentsCatalog.js';
@@ -131,9 +132,9 @@ function StudioHeader({ doc, user, saveState, lastSavedAt, canUndo, canRedo, imp
 
 function StudioToolbar({
   doc, playing, playhead, contentEnd, bpmDraft, zoom, zoomIndex, zoomMin, zoomMax, recordLabel, effectsOpen,
-  instrumentsOpen, autoPitchOpen, vocalTuneOpen, midiEditorOpen, midiRecording, recordIsMidi, canEditMidi,
+  instrumentsOpen, autoPitchOpen, vocalTuneOpen, flayrTuneOpen, midiEditorOpen, midiRecording, recordIsMidi, canEditMidi,
   onTogglePlay, onRewind, onStop, onRecord, onAddTrack, onOpenEffects, onOpenBeat, onOpenImport,
-  onOpenInstruments, onOpenAutoPitch, onOpenVocalTune, onOpenMidiEditor, onBpmDraft, onBpmCommit, onBpmNudge, onZoomIn, onZoomOut,
+  onOpenInstruments, onOpenAutoPitch, onOpenVocalTune, onOpenFlayrTune, onOpenMidiEditor, onBpmDraft, onBpmCommit, onBpmNudge, onZoomIn, onZoomOut,
   onOpenTempo, menuOpen, onToggleMenu,
 }) {
   const { tr } = useI18n();
@@ -200,6 +201,13 @@ function StudioToolbar({
           aria-pressed={vocalTuneOpen}
           title="Vocal Tune Studio — auto or manually tune your vocals: pitch & timing per note, Retune Time, Retune Amount, Volume, Formant corr. & vibrato"
         ><AudioLines size={15} /><span>{tr('vocalTune')}</span></button>
+        <button
+          type="button"
+          className={`st-tool st-tool-ft ${flayrTuneOpen ? 'is-on' : ''}`}
+          onClick={onOpenFlayrTune}
+          aria-pressed={flayrTuneOpen}
+          title="Flayr Tune — pitch correction with Studio or Live mode, formants, vibrato, MIDI targets and Graph editor"
+        ><AudioWaveform size={15} /><span>{tr('flayrTune')}</span></button>
       </div>
 
       <button
@@ -324,6 +332,7 @@ export default function StudioPage() {
   const [effectsOpen, setEffectsOpen] = useState(false);
   const [instrumentsOpen, setInstrumentsOpen] = useState(false);
   const [autoPitchOpen, setAutoPitchOpen] = useState(false);
+  const [flayrTuneOpen, setFlayrTuneOpen] = useState(false);
   const [midiEditorClipId, setMidiEditorClipId] = useState(null);
   const [vocalTuneClipId, setVocalTuneClipId] = useState(null);
   const [apRecordTrackId, setApRecordTrackId] = useState(null);
@@ -367,6 +376,7 @@ export default function StudioPage() {
     midiRecording, startMidiRecord, finishMidiRecord, midiRecordNoteOn, midiRecordNoteOff,
     addInstrumentTrack, setTrackInstrument, setInstrumentControls, resetInstrumentControls,
     setTrackAutoPitch, detectAutoPitchKey, updateMidiNotes,
+    setTrackFlayrTune, subscribeFlayrMeter, getFlayrMeter, getFlayrChain,
     updateClipVocalTune, analyzeClipVocalTune,
     setTimeSignature, setTempoPoint, updateTempoPoint, removeTempoPoint,
     addGroup, renameGroup, toggleGroupMute, deleteGroup,
@@ -404,7 +414,7 @@ export default function StudioPage() {
     ? (doc?.tracks || []).find((t) => t.id === clipToolsClip.trackId) || null
     : null;
   const clipToolsOpen = Boolean(clipToolsClip && clipToolsTrack);
-  const modalOpen = beatOpen || recordOpen || publishOpen || midiEditorOpen || addTrackOpen || vocalTuneOpen
+  const modalOpen = beatOpen || recordOpen || publishOpen || midiEditorOpen || addTrackOpen || vocalTuneOpen || flayrTuneOpen
     || tempoOpen || settingsOpen || exportOpen || loopsOpen || analyzerOpen || liveOpen || mixerOpen || songtreeOpen || clipToolsOpen;
   const modalOpenRef = useRef(false);
   modalOpenRef.current = modalOpen;
@@ -420,6 +430,8 @@ export default function StudioPage() {
   instrumentsOpenRef.current = instrumentsOpen;
   const autoPitchOpenRef = useRef(false);
   autoPitchOpenRef.current = autoPitchOpen;
+  const flayrTuneOpenRef = useRef(false);
+  flayrTuneOpenRef.current = flayrTuneOpen;
   const midiEditorClipIdRef = useRef(null);
   midiEditorClipIdRef.current = midiEditorOpen ? midiEditorClipId : null;
   const vocalTuneClipIdRef = useRef(null);
@@ -512,6 +524,7 @@ export default function StudioPage() {
     setEffectsOpen(false);
     setInstrumentsOpen(false);
     setAutoPitchOpen(false);
+    setFlayrTuneOpen(false);
     setVocalTuneClipId(null);
     setMenuOpen(false);
   }, []);
@@ -526,6 +539,7 @@ export default function StudioPage() {
     setMixerOpen(false);
     setInstrumentsOpen(false);
     setAutoPitchOpen(false);
+    setFlayrTuneOpen(false);
     setVocalTuneClipId(null);
     setMenuOpen(false);
     setEffectsOpen(true);
@@ -546,6 +560,7 @@ export default function StudioPage() {
     setFxScope(trackId);
     setInstrumentsOpen(false);
     setAutoPitchOpen(false);
+    setFlayrTuneOpen(false);
     setVocalTuneClipId(null);
     setMenuOpen(false);
     setEffectsOpen(true);
@@ -589,6 +604,7 @@ export default function StudioPage() {
     if (instrumentsOpenRef.current) { setInstrumentsOpen(false); return; }
     setEffectsOpen(false);
     setAutoPitchOpen(false);
+    setFlayrTuneOpen(false);
     setVocalTuneClipId(null);
     setInstrumentsOpen(true);
   }, []);
@@ -602,6 +618,7 @@ export default function StudioPage() {
     if (autoPitchOpenRef.current) { setAutoPitchOpen(false); return; }
     setEffectsOpen(false);
     setInstrumentsOpen(false);
+    setFlayrTuneOpen(false);
     setVocalTuneClipId(null);
     const cur = docRef.current;
     const sel = cur?.tracks.find((t) => t.id === selectedTrackIdRef.current);
@@ -611,6 +628,26 @@ export default function StudioPage() {
     }
     setAutoPitchOpen(true);
   }, [selectTrack]);
+
+  const openFlayrTune = useCallback(() => {
+    setEffectsOpen(false);
+    setInstrumentsOpen(false);
+    setAutoPitchOpen(false);
+    setVocalTuneClipId(null);
+    setMenuOpen(false);
+    const cur = docRef.current;
+    const sel = cur?.tracks.find((t) => t.id === selectedTrackIdRef.current);
+    if (sel && sel.type === 'instrument') {
+      const firstAudio = cur.tracks.find((t) => t.type !== 'instrument');
+      if (firstAudio) selectTrack(firstAudio.id);
+    }
+    setFlayrTuneOpen(true);
+  }, [selectTrack]);
+
+  const toggleFlayrTune = useCallback(() => {
+    if (flayrTuneOpenRef.current) { setFlayrTuneOpen(false); return; }
+    openFlayrTune();
+  }, [openFlayrTune]);
 
   const openMidiEditor = useCallback((clipOrId) => {
     const cur = docRef.current;
@@ -630,6 +667,7 @@ export default function StudioPage() {
     if (selectedTrackIdRef.current !== clip.trackId) selectTrack(clip.trackId);
     handleSelectClip(clip.id, clip.trackId);
     setVocalTuneClipId(null);
+    setFlayrTuneOpen(false);
     setMidiEditorClipId(clip.id);
     return true;
   }, [handleSelectClip, selectTrack, toast]);
@@ -658,6 +696,7 @@ export default function StudioPage() {
     setEffectsOpen(false);
     setInstrumentsOpen(false);
     setAutoPitchOpen(false);
+    setFlayrTuneOpen(false);
     setAddTrackOpen(false);
     setVocalTuneClipId(clip.id);
     return true;
@@ -682,6 +721,7 @@ export default function StudioPage() {
     if (selTrack && selTrack.type === 'instrument') {
       setEffectsOpen(false);
       setAutoPitchOpen(false);
+      setFlayrTuneOpen(false);
       setInstrumentsOpen(true);
       startMidiRecord(selTrack.id);
       return;
@@ -718,6 +758,7 @@ export default function StudioPage() {
       if (track) {
         setEffectsOpen(false);
         setAutoPitchOpen(false);
+        setFlayrTuneOpen(false);
         setInstrumentsOpen(true);
       }
       return;
@@ -810,7 +851,7 @@ export default function StudioPage() {
     ? { ...normalizeAutoPitch(apRecordTrack.autopitch), enabled: true }
     : null;
   const recordTargetLabel = apRecordTrack ? apRecordTrack.name : recordLabel;
-  const otherModalOpen = beatOpen || recordOpen || publishOpen || midiEditorOpen || addTrackOpen || vocalTuneOpen
+  const otherModalOpen = beatOpen || recordOpen || publishOpen || midiEditorOpen || addTrackOpen || vocalTuneOpen || flayrTuneOpen
     || tempoOpen || settingsOpen || exportOpen || loopsOpen || analyzerOpen || liveOpen || mixerOpen || songtreeOpen || clipToolsOpen;
   const publishedTrackId = projectInfo?.publishedTrack?.id || null;
   const beatsPerBar = (() => { const sig = normalizeTimeSignature(doc.timeSignature); return Math.max(1, sig.beatsPerBar || (sig.num * (4 / sig.den))); })();
@@ -855,6 +896,7 @@ export default function StudioPage() {
         instrumentsOpen={instrumentsOpen}
         autoPitchOpen={autoPitchOpen}
         vocalTuneOpen={vocalTuneOpen}
+        flayrTuneOpen={flayrTuneOpen}
         midiEditorOpen={midiEditorOpen}
         midiRecording={midiRecording}
         recordIsMidi={selectedIsInstTrack}
@@ -870,6 +912,7 @@ export default function StudioPage() {
         onOpenInstruments={toggleInstruments}
         onOpenAutoPitch={toggleAutoPitch}
         onOpenVocalTune={toggleVocalTune}
+        onOpenFlayrTune={toggleFlayrTune}
         onOpenMidiEditor={openMidiEditorFromToolbar}
         onBpmDraft={setBpmDraft}
         onBpmCommit={commitBpm}
@@ -909,6 +952,7 @@ export default function StudioPage() {
             selectedTrackId={selectedTrackId}
             effectsTrackId={effectsOpen ? (fxTrack?.id || null) : null}
             autoPitchOpen={autoPitchOpen}
+            flayrTuneOpen={flayrTuneOpen}
             onSeek={seek}
             onSelectClip={handleSelectClip}
             onSelectTrack={selectTrack}
@@ -928,6 +972,7 @@ export default function StudioPage() {
             onOpenInstruments={toggleInstruments}
             onOpenAutoPitch={toggleAutoPitch}
             onOpenVocalTune={openVocalTune}
+            onOpenFlayrTune={openFlayrTune}
             onOpenClipTools={openClipTools}
             onSplitClip={splitClip}
             onDuplicateClip={duplicateClip}
@@ -1055,6 +1100,20 @@ export default function StudioPage() {
         canUndo={canUndo}
         canRedo={canRedo}
         onError={(msg) => toast(msg, 'info')}
+      />
+      <FlayrTuneEditor
+        open={flayrTuneOpen}
+        onClose={() => setFlayrTuneOpen(false)}
+        tracks={doc.tracks}
+        selectedTrackId={selectedTrackId}
+        onPickTrack={selectTrack}
+        onSetFlayrTune={setTrackFlayrTune}
+        playing={playing}
+        playhead={playhead}
+        onTogglePlay={toggle}
+        subscribeFlayrMeter={subscribeFlayrMeter}
+        getFlayrMeter={getFlayrMeter}
+        getFlayrChain={getFlayrChain}
       />
       <PublishModal
         open={publishOpen}

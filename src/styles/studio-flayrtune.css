@@ -1,0 +1,426 @@
+/**
+ * BandCraft Studio — Flayr Tune pitch-correction modal.
+ *
+ * Outer chrome is BandCraft Studio styling; the inner 1200×640 stage is a
+ * faithful port of the Flayr Tune editor (FlayrLabs/flayr-tune, AGPL-3.0):
+ * exact palette, geometry, fonts and control states.
+ */
+
+/* -------------------------------------------------------------------------- */
+/* BandCraft entry points: Studio toolbar, track tools bar, track badge       */
+/* -------------------------------------------------------------------------- */
+
+.st-tool-ft { color: #5eead4; }
+.st-tool-ft:hover { background: rgba(53, 224, 196, 0.13); color: #fff; }
+.st-tool-ft.is-on {
+  background: linear-gradient(180deg, #5aefd6, #1cc9ae); color: #0b1214;
+  box-shadow: 0 4px 14px rgba(53, 224, 196, 0.3);
+}
+.st-tool-ft.is-on:hover { color: #0b1214; }
+
+.st-tb-ft {
+  border-color: rgba(53, 224, 196, 0.3);
+  background: rgba(53, 224, 196, 0.1);
+  color: #7de9d8;
+}
+.st-tb-ft:hover { background: rgba(53, 224, 196, 0.2); border-color: rgba(53, 224, 196, 0.5); color: #fff; }
+.st-tb-ft.has-ft { color: #fff; }
+.st-tb-ft.has-ft em { background: rgba(53, 224, 196, 0.22); color: #6ee7d3; }
+.st-tb-ft.is-on {
+  background: linear-gradient(180deg, #35e0c4, #14b8a0);
+  border-color: #14b8a0;
+  color: #08110f;
+  box-shadow: 0 4px 14px rgba(20, 184, 160, 0.34);
+}
+.st-tb-ft.is-on:hover { color: #08110f; }
+.st-tb-ft.is-on em { background: rgba(0, 0, 0, 0.24); color: #04100e; }
+.st-tb-ft.is-on.has-ft em { background: rgba(0, 0, 0, 0.24); color: #04100e; }
+.st-th-inst.is-ft { background: rgba(53, 224, 196, 0.14); border-color: rgba(53, 224, 196, 0.32); color: #8be8d9; }
+
+/* -------------------------------------------------------------------------- */
+/* Modal + BandCraft host chrome                                             */
+/* -------------------------------------------------------------------------- */
+
+.ft-overlay {
+  position: fixed; inset: 0; z-index: 300; display: flex; align-items: center; justify-content: center;
+  padding: 12px; background: rgba(5, 7, 10, 0.74);
+  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+  animation: bl-backdrop-in 0.18s ease both;
+}
+.ft-modal {
+  display: flex; flex-direction: column; max-width: calc(100vw - 24px); max-height: calc(100dvh - 24px);
+  overflow: hidden; isolation: isolate;
+  background: #0d0f14; color: #fff; border-radius: 16px; border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow: 0 34px 90px rgba(0, 0, 0, 0.62);
+  animation: bl-modal-in 0.22s var(--ease) both;
+  font-family: inherit;
+}
+:where(.ft-modal) button {
+  font-family: inherit; cursor: pointer; border: 0; background: none; padding: 0; color: inherit;
+  -webkit-tap-highlight-color: transparent;
+}
+:where(.ft-modal) button:disabled { cursor: not-allowed; }
+:where(.ft-modal) select, :where(.ft-modal) input { font-family: inherit; }
+:where(.ft-modal) svg { flex: none; }
+
+.ft-chrome {
+  flex: none; display: flex; align-items: center; gap: 7px;
+  min-height: 46px; padding: 5px 8px 5px 12px;
+  background: linear-gradient(180deg, #151922 0%, #10131a 100%);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.ft-chrome-logo {
+  width: 26px; height: 26px; flex: none; border-radius: 8px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: linear-gradient(145deg, #ff5a45, var(--red-600)); color: #fff;
+  box-shadow: 0 4px 12px rgba(241, 44, 24, 0.3);
+}
+.ft-chrome-name {
+  font-size: 13px; font-weight: 600; letter-spacing: -0.01em; color: #fff; white-space: nowrap;
+}
+.ft-chrome-tag {
+  font-size: 10.5px; font-weight: 500; color: rgba(255, 255, 255, 0.38);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.ft-chrome-sep { width: 1px; height: 18px; margin: 0 2px; flex: none; background: rgba(255, 255, 255, 0.1); }
+.ft-chrome-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+.ft-chrome-track {
+  height: 28px; min-width: 92px; max-width: 170px; flex: 0 1 auto;
+  padding: 0 24px 0 9px; border-radius: 7px;
+  appearance: none; -webkit-appearance: none;
+  background-color: rgba(255, 255, 255, 0.055); border: 1px solid rgba(255, 255, 255, 0.08);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23aab4c4' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 8px center; background-size: 9px 6px;
+  color: rgba(255, 255, 255, 0.82); font-size: 11px; font-weight: 600;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  transition: background-color 0.14s, border-color 0.14s;
+}
+.ft-chrome-track:hover { background-color: rgba(255, 255, 255, 0.085); border-color: rgba(255, 255, 255, 0.15); }
+.ft-chrome-track option { background: #151922; color: #fff; }
+.ft-chrome-power {
+  display: inline-flex; align-items: center; gap: 4px; flex: none;
+  height: 26px; padding: 0 9px; border-radius: 8px;
+  font-size: 10.5px; font-weight: 700; letter-spacing: 0.01em; white-space: nowrap;
+  background: rgba(255, 255, 255, 0.055); border: 1px solid rgba(255, 255, 255, 0.09);
+  color: rgba(255, 255, 255, 0.58);
+  transition: background 0.14s, color 0.14s, border-color 0.14s, box-shadow 0.14s;
+}
+.ft-chrome-power:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
+.ft-chrome-power.is-on {
+  background: linear-gradient(180deg, #ff5a45, var(--red)); border-color: transparent; color: #fff;
+  box-shadow: 0 2px 8px rgba(241, 44, 24, 0.35);
+}
+.ft-chrome-power.is-on:hover { background: linear-gradient(180deg, #ff6a56, var(--red-600)); }
+.ft-chrome-spacer { flex: 1 1 auto; min-width: 0; }
+.ft-chrome-play {
+  display: inline-flex; align-items: center; gap: 4px; flex: none;
+  height: 28px; padding: 0 10px; border-radius: 8px;
+  font-size: 10.5px; font-weight: 600; white-space: nowrap;
+  background: rgba(255, 255, 255, 0.07); border: 1px solid rgba(255, 255, 255, 0.1);
+  color: rgba(255, 255, 255, 0.82);
+  transition: background 0.14s, color 0.14s, border-color 0.14s, box-shadow 0.14s;
+}
+.ft-chrome-play:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
+.ft-chrome-play.is-playing {
+  background: linear-gradient(180deg, #ff5a45, var(--red)); border-color: transparent; color: #fff;
+  box-shadow: 0 2px 8px rgba(241, 44, 24, 0.32);
+}
+.ft-chrome-link {
+  display: inline-flex; align-items: center; gap: 4px; flex: none;
+  height: 26px; padding: 0 8px; border-radius: 7px; text-decoration: none;
+  font-size: 10.5px; font-weight: 600; white-space: nowrap;
+  color: rgba(255, 255, 255, 0.5); transition: background 0.14s, color 0.14s;
+}
+.ft-chrome-link:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
+.ft-chrome-close {
+  width: 30px; height: 30px; flex: none; border-radius: 8px;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: rgba(255, 255, 255, 0.7); transition: background 0.14s, color 0.14s;
+}
+.ft-chrome-close:hover { background: rgba(241, 44, 24, 0.22); color: #ff9a7d; }
+.ft-chrome button:focus-visible, .ft-chrome a:focus-visible, .ft-chrome select:focus-visible {
+  outline: 2px solid var(--red); outline-offset: 2px;
+}
+
+.ft-scroll {
+  flex: 1 1 auto; min-height: 0; padding: 1px; overflow: hidden;
+  display: flex; justify-content: center; background: #12151b;
+  border-radius: 0 0 15px 15px;
+}
+.ft-scale-box { position: relative; flex: none; }
+.ft-stage-wrap {
+  position: absolute; top: 0; left: 0; width: 1200px; height: 640px; transform-origin: top left;
+}
+
+.ft-empty {
+  flex: 1 1 auto; min-height: 320px; padding: 42px 24px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+  text-align: center; background: #12151b; color: rgba(255, 255, 255, 0.55);
+}
+.ft-empty-icon {
+  width: 48px; height: 48px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+  background: rgba(255, 255, 255, 0.06); color: var(--red); margin-bottom: 2px;
+}
+.ft-empty strong { font-size: 15px; font-weight: 600; color: #fff; }
+.ft-empty p { margin: 0; max-width: 460px; font-size: 12px; line-height: 1.55; color: rgba(255, 255, 255, 0.5); }
+
+/* -------------------------------------------------------------------------- */
+/* Flayr Tune stage — exact 1200×640 port                                    */
+/* -------------------------------------------------------------------------- */
+
+.ft-stage {
+  position: relative; width: 1200px; height: 640px; overflow: hidden;
+  background: #12151b; color: #d8dde6;
+  font-family: inherit; font-size: 12px; line-height: 1.2;
+  -webkit-font-smoothing: antialiased; text-rendering: geometricPrecision;
+  user-select: none; -webkit-user-select: none;
+}
+.ft-stage *, .ft-stage *::before, .ft-stage *::after { box-sizing: border-box; }
+.ft-stage canvas { display: block; }
+.ft-stage :where(button, select):focus-visible { outline: 2px solid #35e0c4; outline-offset: 1px; }
+
+/* Header ------------------------------------------------------------------ */
+
+.ft-header {
+  position: relative; height: 56px; padding: 12px;
+  display: flex; align-items: center; background: #1a1e26;
+}
+.ft-header::after {
+  content: ''; position: absolute; left: 0; right: 0; top: 56px; height: 1px; background: #2a303c;
+}
+.ft-title {
+  flex: none; width: 200px; height: 32px; display: flex; align-items: center;
+  font-size: 22px; font-weight: 700; line-height: 1; white-space: nowrap; letter-spacing: 0;
+  color: #35e0c4;
+  background: linear-gradient(90deg, #35e0c4 0%, #ff4f8b 100%);
+  -webkit-background-clip: text; background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+.ft-controls {
+  margin-left: auto; flex: none; height: 32px;
+  display: flex; align-items: center; gap: 8px;
+}
+.ft-controls > * { flex: none; }
+
+/* Buttons + combo boxes (LookAndFeel.cpp + JUCE default sizing) ------------ */
+
+.ft-btn, .ft-sel {
+  height: 32px; border-radius: 5px; border: 1px solid #2a303c;
+  background-color: #1a1e26; color: #7d8696;
+  font-size: 16px; font-weight: 400; line-height: 1;
+  transition: background-color 0.1s, border-color 0.1s, color 0.1s;
+}
+.ft-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 0 4px; white-space: nowrap; text-align: center; user-select: none;
+}
+.ft-btn:hover { background-color: #3d4659; } /* line.brighter(0.2) */
+.ft-btn:active { background-color: #343d4e; }
+.ft-btn.is-on { background-color: #35e0c4; border-color: #3cffdf; color: #12151b; }
+.ft-btn.is-on:hover { background-color: #35e0c4; }
+.ft-btn:disabled { opacity: 0.3; }
+
+.ft-sel {
+  appearance: none; -webkit-appearance: none;
+  padding: 0 24px 0 10px; text-align: left; cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='9' viewBox='0 0 14 9'%3E%3Cpath d='M2 2l5 5 5-5' fill='none' stroke='%2335e0c4' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 11px center; background-size: 13px 8px;
+  color: #d8dde6; font-size: 16px; font-weight: 400;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.ft-sel:hover { border-color: #3d4659; }
+.ft-sel:focus { border-color: #35e0c4; }
+.ft-sel.is-placeholder { color: #7d8696; }
+.ft-sel option { background: #1a1e26; color: #d8dde6; }
+
+.ft-key { width: 64px; }
+.ft-scale { width: 150px; }
+.ft-learn { width: 100px; }
+.ft-input { width: 110px; }
+.ft-preset { width: 150px; }
+.ft-graph { width: 72px; margin-left: 8px; } /* 16px gap before GRAPH */
+.ft-live { width: 64px; }
+.ft-formant { width: 90px; }
+.ft-midi { width: 100px; }
+
+/* Body layout -------------------------------------------------------------- */
+
+.ft-body { position: absolute; left: 0; right: 0; top: 56px; bottom: 0; padding: 16px 20px; }
+
+.ft-top { display: flex; gap: 16px; height: 394px; }
+.ft-left { display: flex; flex-direction: column; gap: 12px; width: 910px; height: 394px; flex: none; }
+
+/* Pitch graph + note strip ------------------------------------------------- */
+
+.ft-pitchgraph { position: relative; flex: none; width: 100%; height: 290px; border-radius: 8px; overflow: hidden; }
+.ft-pitchgraph canvas { width: 100%; height: 100%; }
+.ft-notestrip { position: relative; flex: none; width: 100%; height: 92px; }
+.ft-notestrip canvas { width: 100%; height: 100%; cursor: pointer; touch-action: manipulation; }
+
+/* Right readouts + retune/humanize/expression ------------------------------ */
+
+.ft-stats { width: 234px; height: 394px; flex: none; display: flex; flex-direction: column; }
+.ft-readout { flex: none; display: flex; flex-direction: column; }
+.ft-lat {
+  flex: none; height: 16px; line-height: 16px; text-align: center;
+  font-size: 11px; font-weight: 700; color: #7d8696; white-space: pre;
+  font-variant-numeric: tabular-nums;
+}
+.ft-note {
+  flex: none; height: 40px; line-height: 40px; text-align: center;
+  font-size: 34px; font-weight: 700; color: #d8dde6; white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.ft-cents {
+  flex: none; height: 20px; line-height: 20px; text-align: center;
+  font-size: 14px; font-weight: 700; color: #7d8696; white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.ft-stat-retune { flex: none; height: 190px; padding: 4px 10px; }
+.ft-stat-small { flex: none; height: 128px; padding: 6px 0; display: flex; }
+.ft-stat-half { flex: 1 1 0; min-width: 0; padding: 0 6px; display: flex; }
+
+/* Knobs -------------------------------------------------------------------- */
+
+.ft-knob { flex: 1 1 auto; min-width: 0; height: 100%; display: flex; flex-direction: column; align-items: stretch; }
+.ft-knob.is-disabled { opacity: 0.3; }
+.ft-knob-label {
+  flex: none; height: 16px; line-height: 16px; text-align: center;
+  font-size: 11px; font-weight: 700; color: #7d8696;
+  white-space: nowrap; overflow: hidden;
+}
+.ft-knob-dial {
+  flex: 1 1 0; min-height: 0; width: 100%; position: relative;
+  display: flex; align-items: center; justify-content: center;
+  cursor: ns-resize; touch-action: none; outline: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.ft-knob-dial:focus-visible { outline: 2px solid #35e0c4; outline-offset: -3px; border-radius: 8px; }
+.ft-knob-dial svg { display: block; flex: none; pointer-events: none; }
+.ft-knob-value {
+  flex: none; height: 18px; line-height: 18px; text-align: center;
+  font-size: 14px; font-weight: 400; color: #d8dde6; white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Bottom panels ------------------------------------------------------------ */
+
+.ft-bottoms { margin-top: 12px; height: 146px; display: flex; gap: 10px; }
+.ft-panel { position: relative; height: 146px; flex: none; background: #1a1e26; border-radius: 8px; overflow: hidden; }
+.ft-voice { width: 480px; }
+.ft-vib { width: 480px; }
+.ft-out { width: 180px; }
+.ft-panel-title {
+  position: absolute; left: 12px; top: 6px; height: 12px; line-height: 12px;
+  font-size: 10px; font-weight: 700; color: #7d8696; white-space: nowrap;
+}
+.ft-panel-row { position: absolute; left: 6px; right: 6px; top: 20px; bottom: 6px; display: flex; }
+.ft-knob-cell { flex: 1 1 0; min-width: 0; padding: 0 2px; display: flex; }
+
+/* -------------------------------------------------------------------------- */
+/* Graph mode editor                                                         */
+/* -------------------------------------------------------------------------- */
+
+.ft-ge {
+  position: relative; flex: none; width: 100%; height: 394px;
+  background: #1a1e26; border-radius: 8px; overflow: hidden;
+}
+.ft-ge-bar {
+  position: relative; height: 34px; padding: 4px 6px; display: flex; align-items: center;
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: none; -webkit-overflow-scrolling: touch;
+}
+.ft-ge-bar::-webkit-scrollbar { display: none; }
+.ft-ge-bar .ft-btn {
+  height: 26px; font-size: 15.6px; padding: 0 2px; flex: none;
+  overflow: hidden; text-overflow: clip;
+}
+.ft-ge-track { width: 76px; }
+.ft-ge-gap14 { flex: none; width: 14px; height: 1px; }
+.ft-ge-tool { width: 64px; margin-right: 4px; }
+.ft-ge-spacer { flex: 1 0 8px; min-width: 8px; height: 1px; }
+.ft-ge-snap { width: 118px; }
+.ft-ge-undo { width: 60px; margin-left: 4px; }
+.ft-ge-clear { width: 96px; margin-left: 4px; }
+.ft-ge-follow { width: 74px; margin-left: 8px; }
+.ft-ge-body {
+  position: absolute; left: 0; right: 0; top: 34px; bottom: 0;
+  outline: none; cursor: crosshair; touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.ft-ge-body.is-erase { cursor: cell; }
+.ft-ge-body:focus-visible { box-shadow: inset 0 0 0 2px rgba(53, 224, 196, 0.7); }
+.ft-ge-body canvas { width: 100%; height: 100%; }
+
+/* -------------------------------------------------------------------------- */
+/* Mobile / narrow viewport — responsive flow layout                         */
+/* -------------------------------------------------------------------------- */
+
+@media (max-width: 899px) {
+  .ft-overlay { padding: 8px; align-items: stretch; }
+  .ft-modal.is-mobile {
+    width: 100%; max-width: none; max-height: calc(100dvh - 16px);
+    border-radius: 14px;
+  }
+  .ft-modal.is-mobile .ft-chrome { gap: 6px; padding: 5px 6px 5px 9px; }
+  .ft-modal.is-mobile .ft-chrome-tag { display: none; }
+  .ft-modal.is-mobile .ft-chrome-link span { display: none; }
+  .ft-modal.is-mobile .ft-chrome-link { padding: 0 7px; }
+  .ft-modal.is-mobile .ft-chrome-track { min-width: 72px; max-width: 110px; }
+  .ft-modal.is-mobile .ft-scroll {
+    display: block; overflow-y: auto; overflow-x: hidden; padding: 0 0 6px;
+    -webkit-overflow-scrolling: touch;
+  }
+  .ft-modal.is-mobile .ft-scale-box { width: 100%; height: auto; }
+  .ft-modal.is-mobile .ft-stage-wrap {
+    position: static; width: 100%; height: auto; transform: none !important;
+  }
+  .ft-modal.is-mobile .ft-stage { width: 100%; height: auto; overflow: visible; }
+
+  .ft-modal.is-mobile .ft-header {
+    height: auto; padding: 10px 12px 12px; flex-wrap: wrap; row-gap: 8px;
+  }
+  .ft-modal.is-mobile .ft-header::after { top: auto; bottom: 0; }
+  .ft-modal.is-mobile .ft-title { width: 100%; height: 24px; font-size: 20px; }
+  .ft-modal.is-mobile .ft-controls {
+    margin-left: 0; width: 100%; height: auto;
+    display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px;
+  }
+  .ft-modal.is-mobile .ft-controls > * { width: auto; margin-left: 0; }
+  .ft-modal.is-mobile .ft-btn, .ft-modal.is-mobile .ft-sel { height: 32px; font-size: 13.5px; }
+  .ft-modal.is-mobile .ft-sel { padding: 0 20px 0 8px; background-position: right 7px center; background-size: 11px 7px; }
+  .ft-modal.is-mobile .ft-key { grid-column: span 1; }
+  .ft-modal.is-mobile .ft-scale { grid-column: span 3; }
+  .ft-modal.is-mobile .ft-input { grid-column: span 2; }
+  .ft-modal.is-mobile .ft-learn { grid-column: span 2; }
+  .ft-modal.is-mobile .ft-preset { grid-column: span 3; }
+  .ft-modal.is-mobile .ft-graph { grid-column: span 1; }
+  .ft-modal.is-mobile .ft-live { grid-column: span 2; }
+  .ft-modal.is-mobile .ft-formant { grid-column: span 2; }
+  .ft-modal.is-mobile .ft-midi { grid-column: span 2; }
+
+  .ft-modal.is-mobile .ft-body { position: static; padding: 12px; }
+  .ft-modal.is-mobile .ft-top { flex-direction: column; height: auto; gap: 12px; }
+  .ft-modal.is-mobile .ft-left { width: 100%; height: auto; }
+  .ft-modal.is-mobile .ft-pitchgraph { height: 220px; }
+  .ft-modal.is-mobile .ft-notestrip { height: 84px; }
+
+  .ft-modal.is-mobile .ft-ge { height: 390px; }
+  .ft-modal.is-mobile .ft-ge-bar .ft-btn { font-size: 13.5px; }
+
+  .ft-modal.is-mobile .ft-stats { width: 100%; height: auto; }
+  .ft-modal.is-mobile .ft-stat-retune { height: 180px; }
+  .ft-modal.is-mobile .ft-stat-small { height: 124px; }
+
+  .ft-modal.is-mobile .ft-bottoms { flex-direction: column; height: auto; }
+  .ft-modal.is-mobile .ft-panel { width: 100%; }
+  .ft-modal.is-mobile .ft-panel-title { font-size: 10px; }
+  .ft-modal.is-mobile .ft-knob-label { font-size: 10px; }
+  .ft-modal.is-mobile .ft-knob-value { font-size: 13px; }
+}
+
+@media (max-width: 400px) {
+  .ft-modal.is-mobile .ft-chrome-name { font-size: 12px; }
+  .ft-modal.is-mobile .ft-chrome-play span { display: none; }
+  .ft-modal.is-mobile .ft-chrome-play { padding: 0 8px; }
+  .ft-modal.is-mobile .ft-chrome-track { max-width: 92px; }
+}

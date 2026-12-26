@@ -4,6 +4,7 @@
  */
 import { createEffectChain } from './effects.js';
 import { createAutoPitchChain } from './autopitch.js';
+import { createFlayrTuneChain, flayrStudioLatencySamples, flayrLiveMinDelaySamples } from './flayrTune.js';
 import { paramDef } from './effectsModel.js';
 import { getInstrument } from './instrumentsCatalog.js';
 import { scheduleInstrumentNote } from './instruments.js';
@@ -406,12 +407,31 @@ export async function renderMix(tracks, clips, opts = {}) {
   const requestedRate = [44100, 48000, 96000, 192000].includes(Number(sampleRate)) ? Number(sampleRate) : 44100;
   let renderRate = requestedRate;
   const tail = midiClips.length ? 0.55 : 0;
+  const flayrLatencyFor = (track, rate) => {
+    if (track?.type === 'instrument' || !track?.flayrTune?.enabled) return 0;
+    return track.flayrTune.live ? flayrLiveMinDelaySamples(rate) : flayrStudioLatencySamples(rate);
+  };
+  const flayrPossible = typeof window !== 'undefined'
+    && typeof window.AudioWorkletNode !== 'undefined'
+    && typeof Blob !== 'undefined' && typeof URL !== 'undefined';
+  let maxFlayrLatency = 0;
+  const flayrMaxLatencyAt = (rate) => {
+    if (!flayrPossible) return 0;
+    let max = 0;
+    for (const track of audibleTracks.values()) {
+      const l = flayrLatencyFor(track, rate);
+      if (l > max) max = l;
+    }
+    return max;
+  };
+  const targetFramesFor = (rate) => Math.max(1, Math.ceil((duration + tail) * rate));
   const makeCtx = (rate) => {
-    const frames = Math.max(1, Math.ceil((duration + tail) * rate));
-    return new OfflineCtor(2, frames, rate);
+    const extra = flayrMaxLatencyAt(rate);
+    return new OfflineCtor(2, targetFramesFor(rate) + extra, rate);
   };
   let ctx;
   try { ctx = makeCtx(renderRate); } catch { renderRate = 44100; ctx = makeCtx(renderRate); }
+  maxFlayrLatency = flayrMaxLatencyAt(ctx.sampleRate);
   const bpmN = clamp(bpm, 40, 240);
   const rateRatio = requestedRate / renderRate;
 
@@ -427,6 +447,7 @@ export async function renderMix(tracks, clips, opts = {}) {
 
   const fxChains = [];
   const apChains = [];
+  const flayrChains = [];
   const busChains = [];
   const busInputs = new Map();
 
@@ -495,6 +516,17 @@ export async function renderMix(tracks, clips, opts = {}) {
         console.warn(`[autopitch] could not build offline AutoPitch for "${track.name}"`, err);
       }
     }
+    let fl = null;
+    let flLatency = 0;
+    if (track.type !== 'instrument' && track.flayrTune?.enabled) {
+      try {
+        fl = await createFlayrTuneChain(ctx, track.flayrTune, { offline: true });
+        if (fl.usesWorklet) flLatency = flayrLatencyFor(track, ctx.sampleRate);
+      } catch (err) {
+        console.warn(`[flayr] could not build offline Flayr Tune for "${track.name}"`, err);
+        fl = null;
+      }
+    }
     const gain = ctx.createGain();
     const baseVol = ignoreMute ? (track.volume ?? 0.85) : clamp(track.volume ?? 0.85, 0, 2);
     gain.gain.value = baseVol;
@@ -502,6 +534,15 @@ export async function renderMix(tracks, clips, opts = {}) {
     setPanValue(pan, track.pan || 0);
     let node = gain;
     if (ap) { node.connect(ap.input); node = ap.output; apChains.push(ap); }
+    if (fl) { node.connect(fl.input); node = fl.output; flayrChains.push(fl); }
+    const compSamples = maxFlayrLatency > 0 ? maxFlayrLatency - flLatency : 0;
+    if (compSamples > 0 && ctx.createDelay) {
+      try {
+        const dly = ctx.createDelay(Math.max(1, maxFlayrLatency / ctx.sampleRate + 0.02));
+        dly.delayTime.value = compSamples / ctx.sampleRate;
+        node.connect(dly); node = dly;
+      } catch { /* noop */ }
+    }
     if (chain) { node.connect(chain.input); node = chain.output; fxChains.push(chain); }
     node.connect(pan);
 
@@ -639,6 +680,7 @@ export async function renderMix(tracks, clips, opts = {}) {
   if (!entries.length && !noteCount.n) {
     for (const c of fxChains) { try { c.dispose(); } catch { /* noop */ } }
     for (const a of apChains) { try { a.dispose(); } catch { /* noop */ } }
+    for (const f of flayrChains) { try { f.dispose(); } catch { /* noop */ } }
     throw new Error('No audible audio or MIDI notes to mix.');
   }
 
@@ -751,7 +793,34 @@ export async function renderMix(tracks, clips, opts = {}) {
   } finally {
     for (const c of fxChains) { try { c.dispose(); } catch { /* noop */ } }
     for (const a of apChains) { try { a.dispose(); } catch { /* noop */ } }
+    for (const f of flayrChains) { try { f.dispose(); } catch { /* noop */ } }
     for (const h of midiHandles) { try { h.cancel?.(); } catch { /* noop */ } }
+  }
+
+  // Compensate the Flayr Tune latency: every source was delayed to the shared
+  // max latency by a DelayNode, so trim that lead-in from the rendered mix.
+  if (maxFlayrLatency > 0 && rendered) {
+    const trim = Math.min(maxFlayrLatency, Math.max(0, rendered.length - 1));
+    if (trim > 0) {
+      const frames = rendered.length - trim;
+      try {
+        const trimmed = new AudioBuffer({
+          length: frames, numberOfChannels: rendered.numberOfChannels, sampleRate: rendered.sampleRate,
+        });
+        for (let c = 0; c < rendered.numberOfChannels; c++) {
+          const srcCh = rendered.getChannelData(c);
+          const dstCh = trimmed.getChannelData(c);
+          if (srcCh.length > trim) dstCh.set(srcCh.subarray(trim, trim + frames));
+        }
+        rendered = trimmed;
+      } catch {
+        for (let c = 0; c < rendered.numberOfChannels; c++) {
+          const d = rendered.getChannelData(c);
+          d.copyWithin(0, trim);
+          d.fill(0, d.length - trim);
+        }
+      }
+    }
   }
 
   // Requested sample rate above what OfflineAudioContext supports: resample the result.

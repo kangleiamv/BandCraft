@@ -25,6 +25,10 @@ import {
 import {
   defaultAutoPitch, detectKeyFromBuffers, getScale, normalizeAutoPitch,
 } from './autopitchCatalog.js';
+import {
+  FLAYR_INPUT_MAX_SAMPLES, decodeFlayrInput, defaultFlayrTune, encodeFlayrInput,
+  normalizeFlayrTune,
+} from './flayrTuneCatalog.js';
 import { getLoop, renderLoopWav } from './loops.js';
 import { encodeMidi, parseMidi } from './midiFile.js';
 import {
@@ -119,7 +123,7 @@ function makeTrack(doc, name) {
   return {
     id: uid('trk'), name: String(name).slice(0, 40), type: 'audio', color: trackColorAt(doc.tracks.length),
     volume: 0.85, pan: 0, muted: false, solo: false, groupId: null, output: 'master', sends: [], automation: [],
-    effects: [], autopitch: defaultAutoPitch(),
+    effects: [], autopitch: defaultAutoPitch(), flayrTune: defaultFlayrTune(),
   };
 }
 
@@ -198,17 +202,118 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
   const lastSettingsPushRef = useRef({ key: '', t: 0 });
   const lastClipAudioPushRef = useRef({ key: '', t: 0 });
   const lastAutoShapePushRef = useRef({ key: '', t: 0 });
+  const lastFlayrPushRef = useRef({ key: '', t: 0 });
   const midiRecRef = useRef(null);
   const midiRecordingRef = useRef(false);
   const apMaskRef = useRef('');
+  const flayrMaskRef = useRef('');
+  const flayrMetersRef = useRef(new Map());
+  const flayrMeterSubsRef = useRef(new Map());
+  const flayrInputCacheRef = useRef(new Map());
+  const flayrDirtyTracksRef = useRef(new Set());
+  const flayrInputTimerRef = useRef(0);
   const finishMidiRecordRef = useRef(null);
 
+  /* Flayr Tune: persist captured graph pitch into the track's compact graphInput. */
+  const flushFlayrInputs = useCallback(() => {
+    if (flayrInputTimerRef.current) {
+      clearTimeout(flayrInputTimerRef.current);
+      flayrInputTimerRef.current = 0;
+    }
+    const dirty = flayrDirtyTracksRef.current;
+    if (!dirty.size) return;
+    const ids = Array.from(dirty);
+    dirty.clear();
+    const cur = docRef.current;
+    if (!cur) return;
+    let changed = false;
+    const tracks = cur.tracks.map((t) => {
+      if (!ids.includes(t.id) || t.type === 'instrument') return t;
+      const entry = flayrInputCacheRef.current.get(t.id);
+      if (!entry) return t;
+      entry.dirty = false;
+      const encoded = encodeFlayrInput(entry.samples);
+      const cfg = normalizeFlayrTune(t.flayrTune);
+      if ((cfg.graphInput || '') === encoded) return t;
+      changed = true;
+      return { ...t, flayrTune: { ...cfg, graphInput: encoded } };
+    });
+    if (!changed) return;
+    const next = { ...cur, tracks };
+    docRef.current = next;
+    setDoc(next);
+  }, []);
+
+  const onFlayrMeter = useCallback((trackId, msg) => {
+    if (!msg) return;
+    flayrMetersRef.current.set(trackId, msg);
+    const subs = flayrMeterSubsRef.current.get(trackId);
+    if (subs && subs.size) {
+      for (const fn of Array.from(subs)) {
+        try { fn(msg); } catch { /* noop */ }
+      }
+    }
+    const caps = msg.captures;
+    if (!Array.isArray(caps) || !caps.length) return;
+    let entry = flayrInputCacheRef.current.get(trackId);
+    if (!entry) {
+      const cur = docRef.current;
+      const tr = cur?.tracks.find((t) => t.id === trackId);
+      const dec = decodeFlayrInput(tr?.flayrTune?.graphInput || '', { maxSamples: FLAYR_INPUT_MAX_SAMPLES });
+      const samples = new Float32Array(FLAYR_INPUT_MAX_SAMPLES);
+      samples.fill(NaN);
+      const n = Math.min(dec.samples.length, FLAYR_INPUT_MAX_SAMPLES);
+      for (let i = 0; i < n; i++) samples[i] = dec.samples[i];
+      entry = { samples, dirty: false };
+      flayrInputCacheRef.current.set(trackId, entry);
+    }
+    let touched = false;
+    for (let ci = 0; ci < caps.length; ci++) {
+      const pair = caps[ci];
+      if (!Array.isArray(pair)) continue;
+      const idx = Number(pair[0]) | 0;
+      if (idx < 0 || idx >= FLAYR_INPUT_MAX_SAMPLES) continue;
+      const raw = pair[1];
+      const note = raw === null || raw === undefined ? NaN : Number(raw);
+      const v = Number.isFinite(note) ? note : NaN;
+      const prev = entry.samples[idx];
+      if ((Number.isNaN(prev) && Number.isNaN(v)) || prev === v) continue;
+      entry.samples[idx] = v;
+      touched = true;
+    }
+    if (touched) {
+      entry.dirty = true;
+      flayrDirtyTracksRef.current.add(trackId);
+      if (!flayrInputTimerRef.current) {
+        flayrInputTimerRef.current = setTimeout(() => {
+          flayrInputTimerRef.current = 0;
+          flushFlayrInputs();
+        }, 1400);
+      }
+    }
+  }, [flushFlayrInputs]);
+
+  const subscribeFlayrMeter = useCallback((trackId, fn) => {
+    if (typeof fn !== 'function') return () => {};
+    let set = flayrMeterSubsRef.current.get(trackId);
+    if (!set) { set = new Set(); flayrMeterSubsRef.current.set(trackId, set); }
+    set.add(fn);
+    const latest = flayrMetersRef.current.get(trackId);
+    if (latest) { try { fn(latest); } catch { /* noop */ } }
+    return () => {
+      set.delete(fn);
+      if (!set.size) flayrMeterSubsRef.current.delete(trackId);
+    };
+  }, []);
+
+  const getFlayrMeter = useCallback((trackId) => flayrMetersRef.current.get(trackId) || null, []);
+
   const onStudioError = useCallback((msg) => toast(msg, 'error'), [toast]);
-  const transport = useTransport({ docRef, onError: onStudioError });
+  const transport = useTransport({ docRef, onError: onStudioError, onFlayrMeter });
   const {
     playing, playhead, toggle: transportToggle, pause: transportPause, stop: transportStop,
     seek: transportSeek, setPlayhead, scheduleReschedule, playingRef, playheadRef,
-    refreshEffects, refreshMetronome, getPosition, play: transportPlay,
+    refreshEffects, refreshMetronome, getPosition, play: transportPlay, getFlayrChain,
   } = transport;
 
   /* ------------------------------------------------------------------ */
@@ -223,6 +328,11 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
     setBeatOpen(false); setRecordOpen(false); setPublishOpen(false);
     midiRecRef.current = null; midiRecordingRef.current = false; setMidiRecording(false);
     apMaskRef.current = '';
+    flayrMaskRef.current = '';
+    flayrMetersRef.current = new Map();
+    flayrInputCacheRef.current = new Map();
+    flayrDirtyTracksRef.current = new Set();
+    if (flayrInputTimerRef.current) { clearTimeout(flayrInputTimerRef.current); flayrInputTimerRef.current = 0; }
     historyRef.current = { past: [], future: [] };
     setHistVersion((v) => v + 1);
     lastSavedRef.current = '';
@@ -466,7 +576,7 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
     const tracks = doc.tracks.map((t) => {
       const inst = t.type === 'instrument'
         ? `${t.instrument?.id || DEFAULT_INSTRUMENT_ID}:${JSON.stringify(t.instrument?.controls || {})}`
-        : (t.autopitch?.enabled ? 'ap1' : 'ap0');
+        : `${t.autopitch?.enabled ? 'ap1' : 'ap0'}:${t.flayrTune?.enabled ? 'fl1' : 'fl0'}`;
       const sends = (t.sends || []).map((x) => `${x.busId}=${x.level}`).join(',');
       return `${t.id}:${t.muted ? 1 : 0}:${t.solo ? 1 : 0}:${t.volume}:${t.pan || 0}:${t.groupId || ''}:${t.output || 'master'}:${sends}:${t.type}:${inst}`;
     }).join('|');
@@ -526,6 +636,44 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [apSig]);
+
+  // Live Flayr Tune: push parameter/graph edits into running chains; rebuild when the
+  // set of enabled tracks changes (same pattern as AutoPitch). Captured graphInput is
+  // excluded so background capture saves never touch the live audio graph.
+  const flayrSig = useMemo(() => (doc
+    ? doc.tracks.map((t) => {
+      if (t.type === 'instrument') return '';
+      const cfg = normalizeFlayrTune(t.flayrTune);
+      const { graphInput, ...rest } = cfg;
+      return JSON.stringify(rest);
+    }).join('|')
+    : ''), [doc]);
+  // Live mode changes the worklet's latency, so its compensation delay has to be
+  // rebuilt too; encode enabled + live mode in the structural mask.
+  const flayrMask = useMemo(() => (doc
+    ? doc.tracks.map((t) => {
+      if (t.type === 'instrument') return '0';
+      const cfg = normalizeFlayrTune(t.flayrTune);
+      return cfg.enabled ? (cfg.live ? 'l' : 's') : '0';
+    }).join('')
+    : ''), [doc]);
+  useEffect(() => {
+    if (!playing) { flayrMaskRef.current = ''; flushFlayrInputs(); return; }
+    flayrMaskRef.current = flayrMask;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playing]);
+  useEffect(() => {
+    if (!playingRef.current) return;
+    refreshEffects(docRef.current);
+    if (flayrMaskRef.current && flayrMaskRef.current !== flayrMask) {
+      flayrMaskRef.current = flayrMask;
+      scheduleReschedule();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [flayrSig]);
+  useEffect(() => () => {
+    if (flayrInputTimerRef.current) { clearTimeout(flayrInputTimerRef.current); flayrInputTimerRef.current = 0; }
+  }, []);
 
   /* ------------------------------------------------------------------ */
   /* Track effects                                                       */
@@ -1134,6 +1282,39 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
     toast(`AutoKey detected ${res.key} ${sc?.name || res.scale}`, 'success');
     return res;
   }, [setTrackAutoPitch, toast]);
+
+  /* ------------------------------------------------------------------ */
+  /* Flayr Tune                                                          */
+  /* ------------------------------------------------------------------ */
+
+  /** Merge a Flayr Tune patch into an audio track (validated + coalesced undo for drags). */
+  const setTrackFlayrTune = useCallback((trackId, patch, opts = {}) => {
+    const cur = docRef.current;
+    const track = cur?.tracks.find((t) => t.id === trackId);
+    if (!track || track.type === 'instrument') return;
+    const before = normalizeFlayrTune(track.flayrTune);
+    const patchObj = typeof patch === 'function' ? patch(before) : (patch || {});
+    const next0 = normalizeFlayrTune({ ...before, ...patchObj });
+    if (JSON.stringify(next0) === JSON.stringify(before)) return;
+    if (opts.history !== false) {
+      const now = Date.now();
+      const key = `${trackId}:${opts.coalesceKey || ''}`;
+      const last = lastFlayrPushRef.current;
+      const ms = Number(opts.coalesceMs) > 0 ? Number(opts.coalesceMs) : 900;
+      if (last.key === key && now - last.t < ms) last.t = now;
+      else { pushHistory(); lastFlayrPushRef.current = { key, t: now }; }
+    }
+    patchDocLive((c) => ({
+      ...c,
+      tracks: c.tracks.map((t) => {
+        if (t.id !== trackId) return t;
+        const b = normalizeFlayrTune(t.flayrTune);
+        const merged = normalizeFlayrTune({ ...b, ...patchObj });
+        if (JSON.stringify(merged) === JSON.stringify(b)) return t;
+        return { ...t, flayrTune: merged };
+      }),
+    }));
+  }, [patchDocLive, pushHistory]);
 
   /* ------------------------------------------------------------------ */
   /* MIDI notes editor                                                   */
@@ -2412,17 +2593,20 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
   const pause = useCallback(() => {
     if (midiRecordingRef.current) { finishMidiRecord(); return; }
     transportPause();
-  }, [finishMidiRecord, transportPause]);
+    flushFlayrInputs();
+  }, [finishMidiRecord, flushFlayrInputs, transportPause]);
 
   const stop = useCallback(() => {
     if (midiRecordingRef.current) finishMidiRecord();
     transportStop();
-  }, [finishMidiRecord, transportStop]);
+    flushFlayrInputs();
+  }, [finishMidiRecord, flushFlayrInputs, transportStop]);
 
   const seek = useCallback((t) => {
     if (midiRecordingRef.current) finishMidiRecord();
     transportSeek(t);
-  }, [finishMidiRecord, transportSeek]);
+    flushFlayrInputs();
+  }, [finishMidiRecord, flushFlayrInputs, transportSeek]);
 
   /* ------------------------------------------------------------------ */
   /* Modal openers                                                       */
@@ -2474,6 +2658,7 @@ export function useStudioDoc({ projectId, autoBeat = false }) {
     addTrack, addInstrumentTrack, deleteTrack, renameTrack, toggleMute, toggleSolo, setTrackVolume, commitClip, deleteClip, duplicateClip, splitClip,
     setTrackInstrument, setInstrumentControls, resetInstrumentControls,
     setTrackAutoPitch, detectAutoPitchKey, updateMidiNotes,
+    setTrackFlayrTune, subscribeFlayrMeter, getFlayrMeter, getFlayrChain,
     updateClipVocalTune, analyzeClipVocalTune,
     addEffect, applyPreset, removeEffect, toggleEffectBypass, setEffectParam, updateEffect, moveEffect, clearTrackEffects,
     handleDropFiles, handleImportFiles, handleAddBeat, handleRecorded, handleMixdown, handleStemsExport, handlePublish,

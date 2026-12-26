@@ -11,6 +11,7 @@ import {
 } from './instrumentsCatalog.js';
 import { defaultAutoPitch, normalizeAutoPitch } from './autopitchCatalog.js';
 import { normalizeVocalTune } from './vocalTuneCatalog.js';
+import { normalizeFlayrTune } from './flayrTuneCatalog.js';
 import {
   BUILTIN_SOUNDFONT_META, registerDocSoundfonts,
 } from './soundfontRegistry.js';
@@ -315,6 +316,7 @@ export function normalizeDoc(raw) {
       base.autopitch = null;
     } else {
       base.autopitch = normalizeAutoPitch(t.autopitch);
+      base.flayrTune = normalizeFlayrTune(t.flayrTune);
       delete base.instrument;
     }
     tracks.push(base);
@@ -389,7 +391,10 @@ export function serializeTrack(t) {
     effects: normalizeEffects(t.effects),
   };
   if (isInst) out.instrument = normalizeInstrumentState(t.instrument);
-  else out.autopitch = normalizeAutoPitch(t.autopitch);
+  else {
+    out.autopitch = normalizeAutoPitch(t.autopitch);
+    out.flayrTune = normalizeFlayrTune(t.flayrTune);
+  }
   return out;
 }
 

@@ -13,6 +13,8 @@ import {
 } from './audio.js';
 import { createEffectChain } from './effects.js';
 import { createAutoPitchChain } from './autopitch.js';
+import { createFlayrTuneChain, flayrStudioLatencySamples, flayrLiveMinDelaySamples } from './flayrTune.js';
+import { normalizeFlayrTune } from './flayrTuneCatalog.js';
 import { getInstrument } from './instrumentsCatalog.js';
 import { preloadDocSoundfonts } from './soundfont.js';
 import { scheduleInstrumentNote } from './instruments.js';
@@ -60,9 +62,32 @@ const playIdleClick = (ctx, dest, when, accent, level) => {
   } catch { return null; }
 };
 
+/** Pitch-class mask of MIDI notes sounding at timeline position pos (Flayr MIDI target). */
+function flayrMidiMaskAt(doc, pos) {
+  if (!doc) return 0;
+  let mask = 0;
+  for (const clip of doc.clips || []) {
+    if (clip.kind !== 'midi' || !Array.isArray(clip.notes)) continue;
+    const clipStart = Number(clip.start) || 0;
+    const clipDur = Number(clip.duration) || 0;
+    if (pos < clipStart || pos > clipStart + clipDur + 0.001) continue;
+    for (const note of clip.notes) {
+      const ns = clipStart + (Number(note.start) || 0);
+      const ne = ns + Math.max(0, Number(note.duration) || 0);
+      if (pos + 1e-4 >= ns && pos <= ne) {
+        const midi = Math.round(Number(note.midi));
+        if (Number.isFinite(midi) && midi >= 0 && midi <= 127) mask |= 1 << (midi % 12);
+      }
+    }
+  }
+  return mask;
+}
+
 const metronomeSignature = (settings) => `${settings?.metronome ? 1 : 0}:${Number(settings?.metronomeLevel ?? 0.7)}`;
 
-export function useTransport({ docRef, onError }) {
+export function useTransport({ docRef, onError, onFlayrMeter }) {
+  const onFlayrMeterRef = useRef(onFlayrMeter);
+  onFlayrMeterRef.current = onFlayrMeter;
   const [playing, setPlaying] = useState(false);
   const [playhead, setPlayheadState] = useState(0);
 
@@ -71,6 +96,9 @@ export function useTransport({ docRef, onError }) {
   const sourcesRef = useRef([]);
   const chainsRef = useRef(null);
   const apChainsRef = useRef(null);
+  const flayrChainsRef = useRef(null);
+  const flayrMaxLatencyRef = useRef(0);
+  const clickDelayRef = useRef(null);
   const masterRef = useRef(null);
   const liveRef = useRef(null);
   const schedRef = useRef(null);
@@ -117,6 +145,17 @@ export function useTransport({ docRef, onError }) {
         try { ap.dispose(); } catch { /* noop */ }
       }
       apChainsRef.current = null;
+    }
+    if (flayrChainsRef.current) {
+      for (const fl of flayrChainsRef.current.values()) {
+        try { fl.dispose(); } catch { /* noop */ }
+      }
+      flayrChainsRef.current = null;
+    }
+    flayrMaxLatencyRef.current = 0;
+    if (clickDelayRef.current) {
+      try { clickDelayRef.current.disconnect(); } catch { /* noop */ }
+      clickDelayRef.current = null;
     }
     const live = liveRef.current;
     if (live) {
@@ -223,6 +262,19 @@ export function useTransport({ docRef, onError }) {
       if (pos - last >= 0.028 || pos < last) {
         sched.lastAutoPos = pos;
         applyLiveAutomation(pos);
+      }
+    }
+    // Keep Flayr Tune's host clock locked to the transport (graph capture + edits).
+    const fchains = flayrChainsRef.current;
+    if (fchains && fchains.size) {
+      const nowCtx = Number.isFinite(now) ? now : 0;
+      if (!sched.lastFlayrSyncAt || nowCtx - sched.lastFlayrSyncAt >= 0.04 || pos < (sched.lastFlayrPos ?? -1)) {
+        sched.lastFlayrSyncAt = nowCtx;
+        sched.lastFlayrPos = pos;
+        const mask = flayrMidiMaskAt(docRef.current, pos);
+        for (const fl of fchains.values()) {
+          try { fl.setTransport({ playing: true, positionSeconds: pos, midiMask: mask }); } catch { /* noop */ }
+        }
       }
     }
     playheadRef.current = pos;
@@ -371,9 +423,37 @@ export function useTransport({ docRef, onError }) {
         console.warn(`[autopitch] could not build chain for "${track.name}"`, err);
       }
     }));
+    const flayrChains = new Map();
+    await Promise.all([...audible.values()].map(async (track) => {
+      if (track.type === 'instrument') return;
+      try {
+        const latestTrack = latestDoc.tracks.find((x) => x.id === track.id) || track;
+        const cfg = normalizeFlayrTune(latestTrack.flayrTune);
+        if (!cfg.enabled) return;
+        const fl = await createFlayrTuneChain(ctx, cfg, {
+          onMeter: (msg) => { try { onFlayrMeterRef.current?.(track.id, msg); } catch { /* noop */ } },
+        });
+        flayrChains.set(track.id, fl);
+      } catch (err) {
+        console.warn(`[flayr] could not build chain for "${track.name}"`, err);
+      }
+    }));
     if (opRef.current !== myOp) {
-      for (const item of [...chains.values(), ...apChains.values(), ...extraChains]) { try { item.dispose(); } catch { /* noop */ } }
+      for (const item of [...chains.values(), ...apChains.values(), ...flayrChains.values(), ...extraChains]) { try { item.dispose(); } catch { /* noop */ } }
       return;
+    }
+    const flayrLatencyFor = (track, cfg, chain) => {
+      if (!chain || !chain.usesWorklet) return 0;
+      return cfg.live ? flayrLiveMinDelaySamples(ctx.sampleRate) : flayrStudioLatencySamples(ctx.sampleRate);
+    };
+    let maxFlayrLatency = 0;
+    const flayrLatencies = new Map();
+    for (const [trackId, fl] of flayrChains) {
+      const track = latestDoc.tracks.find((x) => x.id === trackId) || audible.get(trackId);
+      const cfg = normalizeFlayrTune(track?.flayrTune);
+      const l = flayrLatencyFor(track, cfg, fl);
+      flayrLatencies.set(trackId, l);
+      if (l > maxFlayrLatency) maxFlayrLatency = l;
     }
 
     const startCtxTime = ctx.currentTime + 0.07;
@@ -393,9 +473,19 @@ export function useTransport({ docRef, onError }) {
           pan.pan.value = clampN(track.pan, -1, 1, 0);
         }
         const ap = apChains.get(track.id) || null;
+        const fl = flayrChains.get(track.id) || null;
         const chain = chains.get(track.id) || null;
         let node = gain;
         if (ap) { node.connect(ap.input); node = ap.output; }
+        if (fl) { node.connect(fl.input); node = fl.output; }
+        const compSamples = maxFlayrLatency > 0 ? maxFlayrLatency - (flayrLatencies.get(track.id) || 0) : 0;
+        if (compSamples > 0 && typeof ctx.createDelay === 'function') {
+          try {
+            const dly = ctx.createDelay(Math.max(0.1, maxFlayrLatency / ctx.sampleRate + 0.05));
+            dly.delayTime.value = compSamples / ctx.sampleRate;
+            node.connect(dly); node = dly;
+          } catch { /* noop */ }
+        }
         if (chain) { node.connect(chain.input); node = chain.output; }
         if (pan) { node.connect(pan); node = pan; }
         const destBus = track.output && track.output !== 'master' ? busInputs.get(track.output) : null;
@@ -440,7 +530,14 @@ export function useTransport({ docRef, onError }) {
       try {
         clickDest = ctx.createGain();
         clickDest.gain.value = 1;
-        clickDest.connect(ctx.destination);
+        if (maxFlayrLatency > 0 && typeof ctx.createDelay === 'function') {
+          const dly = ctx.createDelay(Math.max(0.1, maxFlayrLatency / ctx.sampleRate + 0.05));
+          dly.delayTime.value = maxFlayrLatency / ctx.sampleRate;
+          clickDest.connect(dly); dly.connect(ctx.destination);
+          clickDelayRef.current = dly;
+        } else {
+          clickDest.connect(ctx.destination);
+        }
         clickDestRef.current = clickDest;
       } catch { clickDest = null; clickDestRef.current = null; }
     }
@@ -560,8 +657,10 @@ export function useTransport({ docRef, onError }) {
     }
 
     if (!scheduled.length && !scheduledClicks && !opts?.allowSilent) {
-      for (const item of [...chains.values(), ...apChains.values(), ...extraChains]) { try { item.dispose(); } catch { /* noop */ } }
-      try { master.disconnect(); masterComp.disconnect(); clickDest?.disconnect(); } catch { /* noop */ }
+      for (const item of [...chains.values(), ...apChains.values(), ...flayrChains.values(), ...extraChains]) { try { item.dispose(); } catch { /* noop */ } }
+      flayrMaxLatencyRef.current = 0;
+      try { master.disconnect(); masterComp.disconnect(); clickDest?.disconnect(); clickDelayRef.current?.disconnect(); } catch { /* noop */ }
+      clickDelayRef.current = null;
       stopClickNodes();
       masterRef.current = null;
       onError?.('Nothing audible to play — check which tracks are muted or soloed.');
@@ -570,6 +669,16 @@ export function useTransport({ docRef, onError }) {
 
     chainsRef.current = chains;
     apChainsRef.current = apChains;
+    flayrChainsRef.current = flayrChains;
+    flayrMaxLatencyRef.current = maxFlayrLatency;
+    // Flayr Tune starts stopped until the count-in ends and the transport rolls;
+    // graph mode needs the real song position from the first block of audio.
+    {
+      const mask = flayrMidiMaskAt(latestDoc, startAt);
+      for (const fl of flayrChains.values()) {
+        try { fl.setTransport({ playing: false, positionSeconds: startAt, midiMask: mask }); } catch { /* noop */ }
+      }
+    }
     liveRef.current = {
       ctx, master, masterEntry, tracks: liveTracks, buses: busInputs,
       extraChains: [...extraChains, ...chains.values()],
@@ -658,7 +767,15 @@ export function useTransport({ docRef, onError }) {
     try {
       dest = ctx.createGain();
       dest.gain.value = 1;
-      dest.connect(ctx.destination);
+      const comp = flayrMaxLatencyRef.current;
+      if (comp > 0 && typeof ctx.createDelay === 'function') {
+        const dly = ctx.createDelay(Math.max(0.1, comp / ctx.sampleRate + 0.05));
+        dly.delayTime.value = comp / ctx.sampleRate;
+        dest.connect(dly); dly.connect(ctx.destination);
+        clickDelayRef.current = dly;
+      } else {
+        dest.connect(ctx.destination);
+      }
       clickDestRef.current = dest;
     } catch { dest = null; }
     if (!dest) return;
@@ -675,6 +792,18 @@ export function useTransport({ docRef, onError }) {
       }
     } catch (err) { console.warn('[metronome] could not refresh clicks', err); }
   }, [stopClickNodes]);
+
+  /** Current transport position in project seconds (live clock during playback). */
+  const getPosition = useCallback(() => {
+    const sched = schedRef.current;
+    if (playingRef.current && sched) {
+      try {
+        const now = getAudioContext().currentTime;
+        return Math.max(0, Math.min(sched.end, sched.fromPos + Math.max(0, now - sched.startCtxTime)));
+      } catch { return playheadRef.current; }
+    }
+    return playheadRef.current;
+  }, []);
 
   /**
    * Push the latest per-track effect chains, buses and master chain into the
@@ -722,19 +851,21 @@ export function useTransport({ docRef, onError }) {
         try { ap.update(track.autopitch); } catch (err) { console.warn('[autopitch] live update failed', err); }
       }
     }
-  }, []);
-
-  /** Current transport position in project seconds (live clock during playback). */
-  const getPosition = useCallback(() => {
-    const sched = schedRef.current;
-    if (playingRef.current && sched) {
-      try {
-        const now = getAudioContext().currentTime;
-        return Math.max(0, Math.min(sched.end, sched.fromPos + Math.max(0, now - sched.startCtxTime)));
-      } catch { return playheadRef.current; }
+    const flayrChains = flayrChainsRef.current;
+    if (flayrChains) {
+      const sched = schedRef.current;
+      const pos = getPosition();
+      const mask = flayrMidiMaskAt(docNow, pos);
+      for (const [trackId, fl] of flayrChains) {
+        const track = docNow.tracks.find((t) => t.id === trackId);
+        if (!track?.flayrTune) continue;
+        try {
+          fl.update(track.flayrTune);
+          fl.setMidiMask(mask);
+        } catch (err) { console.warn('[flayr] live update failed', err); }
+      }
     }
-    return playheadRef.current;
-  }, []);
+  }, [getPosition]);
 
   /** Restart at the current position after a mix change (mute / solo / volume). */
   const scheduleReschedule = useCallback(() => {
@@ -754,6 +885,9 @@ export function useTransport({ docRef, onError }) {
     }, 130);
   }, [play]);
 
+  /** Live Flayr Tune chain for a track (only exists while playing). */
+  const getFlayrChain = useCallback((trackId) => flayrChainsRef.current?.get(trackId) || null, []);
+
   // Stop everything when the studio unmounts.
   useEffect(() => () => {
     clearTimeout(reschedTimerRef.current);
@@ -767,6 +901,7 @@ export function useTransport({ docRef, onError }) {
   return {
     playing, playingRef, playhead, playheadRef,
     play, pause, stop, toggle, seek, setPlayhead, scheduleReschedule, refreshEffects, refreshMetronome, getPosition,
+    getFlayrChain,
   };
 }
 
