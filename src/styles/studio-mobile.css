@@ -1,0 +1,105 @@
+/* ==========================================================================
+   Studio — mobile layout polish (imported last so phone overrides win)
+   Keeps the desktop editor unchanged; compacts the shell, track tools,
+   ruler and track headers so the timeline gets real room on phones.
+   ========================================================================== */
+
+.st-clock-compact { display: none; }
+.st-lane-add-short { display: none; }
+
+@media (max-width: 680px) {
+  /* Continue the timeline grid below the tracks instead of leaving dead space. */
+  .st-tl-inner {
+    padding-bottom: 12px;
+    background-image:
+      linear-gradient(90deg, rgba(255, 255, 255, 0.05) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 255, 255, 0.02) 1px, transparent 1px);
+    background-size: var(--px-bar, 160px) 100%, var(--px-beat, 40px) 100%;
+    background-position: var(--st-head-w, 172px) 0, var(--st-head-w, 172px) 0;
+    background-repeat: repeat;
+  }
+  /* Only reserve room for the floating clip toolbar while it is actually open. */
+  .st-timeline-wrap.has-clipbar .st-tl-inner { padding-bottom: 58px; }
+
+  .st-empty { align-items: flex-start; overflow-y: auto; }
+  .st-empty-card { margin: auto 0; }
+}
+
+@media (max-width: 640px) {
+  .st-header { height: 48px; padding: 0 8px; gap: 6px; }
+
+  .st-toolbar { height: 44px; padding: 0 6px; gap: 3px; }
+  .st-transport { gap: 1px; }
+  .st-tbtn { width: 28px; height: 30px; }
+  .st-play {
+    width: 34px; height: 34px; margin: 0 1px;
+    box-shadow: 0 3px 10px rgba(241, 44, 24, 0.32);
+  }
+  .st-play svg { width: 18px; height: 18px; }
+  .st-clock { min-width: 52px; }
+  .st-clock-btn { padding: 3px 6px; margin: 0 -2px; }
+  .st-clock-main { font-size: 14.5px; }
+  .st-toolbar .st-toolgroup { display: none; }
+  .st-toolbar .st-me-tool { display: none; }
+  .st-more-btn { height: 32px; padding: 0 8px; gap: 4px; font-size: 11.5px; }
+  .st-more-btn svg { width: 16px; height: 16px; }
+  .st-bpm, .st-zoom { height: 32px; padding: 2px; gap: 1px; }
+  .st-bpm .st-step-btn, .st-zoom .st-step-btn { width: 24px; height: 28px; }
+  .st-bpm-input { width: 34px; height: 26px; font-size: 11.5px; }
+  .st-zoom-val { min-width: 34px; padding: 0; font-size: 10px; }
+}
+
+@media (max-width: 560px) {
+  /* Toolbar: transport + clock left, More + zoom right — everything fits on a phone. */
+  .st-toolbar { padding: 0 6px; gap: 3px; }
+  .st-transport { order: 1; }
+  .st-clock { order: 2; }
+  .st-toolbar-spacer { order: 3; flex: 1 1 auto; min-width: 2px; }
+  .st-more-btn { order: 4; }
+  .st-zoom { order: 5; }
+  .st-toolbar .st-bpm,
+  .st-toolbar .st-fx-tool,
+  .st-toolbar .st-me-tool { display: none; }
+  .st-clock-sub { display: none; }
+  .st-clock-compact {
+    display: block; font-size: 9.5px; font-weight: 600; line-height: 1.15;
+    letter-spacing: 0.02em; color: rgba(255, 255, 255, 0.48);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Selected-track tools: keep the track name readable and all three tools on one row. */
+  .st-trackbar { min-height: 40px; padding: 4px 8px; gap: 4px; }
+  .st-trackbar-who { flex: 0 0 auto; min-width: 0; max-width: 96px; height: 30px; padding-right: 2px; gap: 4px; }
+  .st-trackbar-name { font-size: 11.5px; }
+  .st-tb-btn { height: 30px; padding: 0 7px; gap: 4px; font-size: 11px; }
+  .st-tb-btn em { min-width: 16px; height: 16px; padding: 0 4px; font-size: 9.5px; }
+
+  /* Ruler corner + track headers: --st-head-w is 124px on phones (Timeline.jsx). */
+  .st-playhead-knob { left: 0; width: 11px; border-radius: 3px 6px 6px 3px; }
+  .st-tl-corner { padding: 0 7px 0 9px; gap: 4px; }
+  .st-corner-label { font-size: 9.5px; }
+  .st-corner-add { height: 22px; padding: 0 7px 0 5px; font-size: 10px; }
+
+  .st-tl-head { padding: 6px 5px 5px 8px; gap: 2px; }
+  .st-tl-head:has(.st-th-inst) { padding-top: 5px; padding-bottom: 5px; }
+  .st-th-top { gap: 2px; }
+  .st-th-name { padding: 0 1px; font-size: 12px; }
+  .st-th-icon { width: 18px; height: 22px; }
+  .st-th-inst { height: 14px; padding: 0 4px; }
+  .st-th-controls { gap: 2px; }
+  .st-ms { width: 22px; height: 24px; }
+  .st-ms.st-fx { min-width: 22px; padding: 0 3px; }
+  .st-vol { gap: 0; }
+
+  /* Add-track row: compact height and a short, readable hint. */
+  .st-add-head { padding: 0 6px; }
+  .st-tl-addrow { height: 40px; }
+  .st-tl-head.st-add-head { height: 40px; }
+  .st-add-track { height: 28px; }
+  .st-lane-add { height: 40px; padding: 0 10px; font-size: 10.5px; }
+  .st-lane-add-long { display: none; }
+  .st-lane-add-short { display: inline; }
+
+  .st-tl-inner { padding-bottom: 10px; }
+  .st-timeline-wrap.has-clipbar .st-tl-inner { padding-bottom: 58px; }
+}

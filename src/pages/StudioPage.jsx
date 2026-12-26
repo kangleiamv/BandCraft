@@ -171,6 +171,7 @@ function StudioToolbar({
       >
         <span className="st-clock-main">{formatClockPrecise(playhead)}</span>
         <span className="st-clock-sub">bar {bb.bar} · beat {bb.beat} <em>{formatTimeSignature(sig)} · {contentEnd > 0 ? formatClockPrecise(contentEnd) : '00:00.0'}</em></span>
+        <span className="st-clock-compact">{Math.round(bb.bpm)} BPM</span>
       </button>
 
       <div className="st-toolbar-divider" aria-hidden="true" />

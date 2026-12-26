@@ -541,7 +541,13 @@ export default function Timeline({
 }) {
   const scrollRef = useRef(null);
   const rulerRef = useRef(null);
-  const [headerW, setHeaderW] = useState(() => (typeof window !== 'undefined' && window.innerWidth < 700 ? 146 : 172));
+  const headerWidthFor = () => {
+    if (typeof window === 'undefined') return 172;
+    if (window.matchMedia('(max-width: 560px)').matches) return 124;
+    if (window.matchMedia('(max-width: 700px)').matches) return 146;
+    return 172;
+  };
+  const [headerW, setHeaderW] = useState(headerWidthFor);
   const [dropTrackId, setDropTrackId] = useState(null);
   const [dragOver, setDragOver] = useState(false);
   const dragDepthRef = useRef(0);
@@ -552,14 +558,23 @@ export default function Timeline({
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return undefined;
-    const mq = window.matchMedia('(max-width: 700px)');
-    const apply = () => setHeaderW(mq.matches ? 146 : 172);
+    const mqSmall = window.matchMedia('(max-width: 560px)');
+    const mqMid = window.matchMedia('(max-width: 700px)');
+    const apply = () => setHeaderW(mqSmall.matches ? 124 : mqMid.matches ? 146 : 172);
     apply();
-    if (mq.addEventListener) mq.addEventListener('change', apply);
-    else if (mq.addListener) mq.addListener(apply);
-    return () => {
+    const add = (mq) => {
+      if (mq.addEventListener) mq.addEventListener('change', apply);
+      else if (mq.addListener) mq.addListener(apply);
+    };
+    const remove = (mq) => {
       if (mq.removeEventListener) mq.removeEventListener('change', apply);
       else if (mq.removeListener) mq.removeListener(apply);
+    };
+    add(mqSmall);
+    add(mqMid);
+    return () => {
+      remove(mqSmall);
+      remove(mqMid);
     };
   }, []);
 
@@ -602,11 +617,16 @@ export default function Timeline({
     if (!playing) return;
     const el = scrollRef.current;
     if (!el) return;
-    const x = playhead * zoom;
+    const absX = headerW + playhead * zoom;
     const viewLeft = el.scrollLeft + headerW;
     const viewRight = el.scrollLeft + el.clientWidth;
-    if (x + 90 > viewRight) el.scrollLeft = Math.max(0, x - Math.max(120, (el.clientWidth - headerW) * 0.35));
-    else if (x < viewLeft + 6) el.scrollLeft = Math.max(0, x - headerW - 28);
+    const laneW = Math.max(120, el.clientWidth - headerW);
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    if (absX + 80 > viewRight) {
+      el.scrollLeft = Math.max(0, Math.min(maxScroll, absX - headerW - laneW * 0.35));
+    } else if (absX < viewLeft + 16) {
+      el.scrollLeft = Math.max(0, Math.min(maxScroll, absX - headerW - 28));
+    }
   }, [playhead, playing, zoom, headerW]);
 
   /* ----------------------------- Ruler seek ----------------------------- */
@@ -939,7 +959,7 @@ export default function Timeline({
 
   return (
     <div
-      className={`st-timeline-wrap ${dragOver ? 'is-dragover' : ''}`}
+      className={`st-timeline-wrap ${dragOver ? 'is-dragover' : ''} ${selectedClipLive ? 'has-clipbar' : ''}`}
       style={headerStyle}
       onDragEnter={onDragEnter}
       onDragOver={onDragOver}
@@ -1021,7 +1041,8 @@ export default function Timeline({
                 </button>
               </div>
               <div className="st-lane-add">
-                <span>{canAdd ? 'Drop audio files anywhere on the timeline — use the lanes to pick a track and position' : 'You have reached the 16-track limit'}</span>
+                <span className="st-lane-add-long">{canAdd ? 'Drop audio files anywhere on the timeline — use the lanes to pick a track and position' : 'You have reached the 16-track limit'}</span>
+                <span className="st-lane-add-short">{canAdd ? 'Drop audio files here' : 'Track limit reached'}</span>
               </div>
             </div>
           )}

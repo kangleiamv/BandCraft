@@ -19,6 +19,7 @@ import './styles/studio-trackbar.css';
 import './styles/studio-vocaltune.css';
 import './styles/studio-flayrtune.css';
 import './styles/studio-advanced.css';
+import './styles/studio-mobile.css';
 
 createRoot(document.getElementById('root')).render(
   <React.StrictMode>
